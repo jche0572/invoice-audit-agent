@@ -1,0 +1,208 @@
+# 财务单据核对 Agent（Invoice Audit Agent）
+
+An LLM agent that audits expense claims against invoices and a reimbursement policy, with deterministic checks in code and a human-review checkpoint.
+
+上传发票和报销单，Agent 自动抽取发票字段，调用制度检索、金额校验、查重、规则检查四个工具，给出"通过 / 驳回 / 转人工"的结论，并引用制度条款作为依据。
+
+**设计原则：LLM 负责理解发票和撰写理由，计算、查询和最终结论由代码控制。**
+
+> 🚧 开发中。当前完成：阶段 0（项目骨架）、阶段 1（合成数据）、阶段 2（四个工具 + 测试）、阶段 3（字段抽取）、阶段 4（LangGraph 编排）、阶段 5（接口与人工复核）。
+
+## 快速开始
+
+```bash
+python -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+cp .env.example .env               # 真实模型评测时填写 GEMINI_API_KEY
+
+python -m data.generate            # 生成 20 条样本到 data/generated/
+python -m data.generate --n 100    # 生成 100 条
+pytest                             # 运行测试
+```
+
+## 合成数据
+
+所有发票、公司和人名均为虚构，PDF 底部标注"样例数据"。生成器为每条样本注入至多一种错误，并同时写出标准答案，用于后续评测。
+
+| 错误类型 | 对应制度 | 预期结论 |
+|---|---|---|
+| `expired` 超过 90 天 | P01 | 驳回 |
+| `duplicate` 发票已报销过 | P02 | 驳回 |
+| `claim_mismatch` 报销金额与发票不符 | P03 | 驳回 |
+| `amount_mismatch` 发票金额算不平 | P04 | 驳回 |
+| `over_limit` 餐饮人均 / 住宿每晚超标 | P05 / P06 | 驳回 |
+| `non_reimbursable` 烟酒、购物卡等 | P09 | 驳回 |
+| `category_mismatch` 报销类别与发票不符 | P10 | 转人工 |
+
+输出文件（`data/generated/`）：
+
+- `invoices/*.pdf`：发票（Agent 输入）
+- `claims.jsonl`：报销单（Agent 输入）
+- `reimbursed_history.json`：已报销记录（查重用）
+- `labels.jsonl`：标准答案（**只给评测用，Agent 不读取**）
+
+报销制度见 [`data/policy.md`](data/policy.md)。
+
+## 核对工具
+
+工具只做确定性检查，返回违反的条款和处理建议；`run_all_checks` 汇总结果，`suggest_decision` 给出纯规则基线结论。
+
+| 工具 | 对应条款 | 文件 |
+|---|---|---|
+| 金额校验 | P03、P04 | `app/tools/amount_check.py` |
+| 查重 | P02 | `app/tools/duplicate_check.py` |
+| 规则检查 | P01、P05–P12 | `app/tools/rule_check.py` |
+| 制度检索 | P01–P12 | `app/tools/policy_lookup.py` |
+
+## 字段抽取
+
+发票 PDF → 提取可读文本（扫描件直接交给模型读 PDF）→ LLM 输出 JSON → Pydantic 校验为 `Invoice`。校验失败会把错误反馈给模型，再重试 1 次；抽取只照抄发票字段，不计算或修正金额。
+
+要评测真实模型，有 key 后先运行 `pip install -r requirements.txt` 安装依赖，再复制 `.env.example` 为 `.env`，填写 `GEMINI_API_KEY`；可选设置 `GEMINI_MODEL`，默认 `gemini-3.5-flash-lite`。模型更新换代很快，旧模型可能下线，可用下面的命令列出当前 key 能用的 Flash 模型：
+
+```bash
+python -c "from dotenv import load_dotenv; load_dotenv(); from google import genai; c = genai.Client(); [print(m.name) for m in c.models.list() if 'flash' in m.name]"
+```
+
+生成样本后运行：
+
+```bash
+python -m eval.eval_extraction --n 5
+```
+
+批量评测默认以 `--interval 4` 控制相邻调用至少间隔 4 秒；遇到 429 会等待 30 秒，最多再试 2 次。免费额度每分钟的请求上限可能变化，被限流时可调大间隔，例如 `--interval 8`。准确率只以成功抽取的发票为分母，调用失败和字段校验失败另行统计。
+
+结果保存在 `eval/results/`。没有 API key 时也可以运行 `pytest`，抽取测试使用假客户端，不联网。
+
+**实测记录（2026-11-30）：**`gemini-3.5-flash-lite` 抽取 5 张发票，9 个字段全部正确；`Invoice` 的 `date` 类型 schema 已通过真实 key 验证。
+另一次 20 张评测中，18 张成功抽取且 9 个字段全对，2 张因每分钟额度限制收到 429。
+
+## Agent 编排
+
+```text
+START → extract ─成功→ check → judge → route ─自动→ auto_decision → report → END
+              │                         └─转人工→ human_review → report → END
+              └─失败────────────────────────────→ human_review → report → END
+```
+
+结论由代码决定，LLM 只能解释，或者把规则判为「通过」的可疑单据升级为「转人工」。LLM 不能把驳回或人工复核改成通过，也不能在没有驳回发现时自行判驳回。AI 偶尔会答错，不能因此放过不合规的报销单。报销单和发票上的号码不一致时，新增 P12 转人工；抽取失败直接转人工。
+
+完整流程评测会比较结论和条款、打印混淆矩阵，并单列漏拦；抽取和判断共用一个限速客户端：
+
+```bash
+python -m eval.eval_audit --n 5
+```
+
+## 人工复核与界面
+
+接口运行的图在 `human_review` 节点用 LangGraph `interrupt` 暂停，把含发现、制度原文、理由和抽取结果的报告草稿交给复核人。人工提交通过或驳回后，`Command(resume=...)` 从 SQLite 检查点恢复图，最终报告保留原规则结论和复核留痕。直接调用 `audit_claim` 和批量评测仍按阶段 4 方式运行，不等待人工。
+
+先准备模型密钥和样例数据，再分别启动接口与页面：
+
+```bash
+source .venv-1/bin/activate
+uvicorn app.api:app --reload
+```
+
+```bash
+source .venv-1/bin/activate
+streamlit run ui/app.py
+```
+
+页面默认连接 `http://localhost:8000`，可用 `API_URL` 环境变量修改。无需真实模型即可运行离线测试。
+
+| 接口 | 用途 |
+|---|---|
+| `POST /audits` | multipart 提交 `claim` JSON 字符串和 `file` PDF |
+| `GET /audits?status=pending_review` | 列出待复核审核；不传 `status` 列出全部 |
+| `GET /audits/{audit_id}` | 查看一条审核及报告或草稿 |
+| `POST /audits/{audit_id}/review` | 提交复核人、通过/驳回及意见 |
+| `GET /health` | 服务健康检查 |
+
+`data/runtime/` 保存本地运行时数据库和上传 PDF，已加入忽略列表。
+
+## 阶段 6：评测
+
+生成 120 张混合难度发票。`easy` 保留原版式；`hard` 随机生成格式扰动或图片扫描件；`mixed` 混合三种变体。标准答案中的 `variant` 标记版式。
+
+当混合难度评测已接近满分，可改用 `extreme`：逐张随机生成低清晰度扫描、带校验码和折扣价等干扰字段的文字发票、带半透明印章遮挡的扫描件，或模糊与干扰字段叠加的扫描件。真实字段仍按标签保留。`--balanced` 让错误类型和 P05–P08 的超标类别轮流分配，便于保证各条款都有样本；不加此参数时仍使用原生成方式。
+
+```bash
+source .venv-1/bin/activate
+python -m data.generate --n 120 --difficulty mixed --out data/generated_hard
+python -m data.generate --n 120 --difficulty extreme --balanced --out data/generated_extreme
+python -m eval.eval_extraction --data-dir data/generated_hard --n 120 --prompt v2 --model gemini-3.5-flash-lite
+python -m eval.eval_audit --data-dir data/generated_hard --n 120 --prompt v2 --model gemini-3.5-flash-lite
+python -m eval.eval_reasons eval/results/audit_模型_时间.json --sample 10
+python -m eval.compare eval/results/audit_模型A_时间.json eval/results/audit_模型B_时间.json --out eval/results/comparison.md
+```
+
+抽取与审核每完成一张，就追加写入同名 `.jsonl`。中断后把该文件传给相应命令的 `--resume`，已完成的 `claim_id` 会跳过，最终 JSON 汇总仍包括已完成的记录。可用 `--interval` 调整调用间隔。免费额度粗略按抽取 1 次/张、完整审核 2 次/张、理由评分 1 次/张估算；字段校验重试和限流重试可能增加调用量。
+
+审核结果包含逐结论精确率与召回率、漏拦率（应驳回却通过 / 应驳回）、逐条款召回率和逐变体准确率。理由评分只评价代码发现对应的解释，不改变审核结论。「工具调用」不单列指标：设计上所有检查总在代码中运行，逐条款召回率衡量其结果是否正确进入报告。
+
+额度用完（按日的 429）时，评测会立即停止：不重试、不计入指标，并打印续跑命令。续跑会重新执行之前「模型调用失败」的单子。
+
+### 结果（gemini-3.5-flash-lite）
+
+| 数据集 | Prompt | 样本 | 结论准确率 | 漏拦率 | 条款准确率 | 理由均分（1–5） |
+|---|---|---:|---:|---:|---:|---:|
+| mixed（扫描件 / 格式扰动 / 原版） | v1 | 120 | 100% | 0% | 100% | 4.57 |
+| extreme（模糊 / 干扰字段 / 遮挡 / 叠加） | v1 | 120 | 99.2% | 0% | 98.3% | — |
+| extreme | v2 | 120 | 99.2% | 0% | 99.2% | 5.0（已评 85 张）|
+
+结论：
+
+- **mixed 数据已饱和**，所以 v2 只在 extreme 上对比。
+- **两版提示词在 extreme 上差别很小**：v2 修正了 v1 的一处条款多报，结论准确率相同。这个模型对干扰字段、遮挡和轻度模糊都很稳。
+- **唯一的结论错误发生在两版的同一张单上（C0080）**：模糊发票号码中有一串连续相同的数字，模型多读了一位。代码的发票号核对（P12）发现号码不一致，把该单转了人工，没有误判通过或驳回。v1 在 C0035 也犯了同类错误（少读一位）。这说明连续重复数字是模型读图的弱点，提示词改不掉，只能靠代码兜底。
+- **任何一版都没有「应驳回却通过」**。即使模型调用失败，单子也只会转人工。
+
+结果文件：`eval/results/audit_gemini-3.5-flash-lite_20261203_151506.json`（v1）、`…_153105.json`（v2），对比表见 `eval/results/comparison.md`。
+
+## 阶段 7：部署
+
+需要 `.env` 里有 `GEMINI_API_KEY`（还没有 `.env` 时，从 `.env.example` 复制一份再填写；已有的不要覆盖）。本地双容器部署：
+
+```bash
+docker compose up --build
+```
+
+页面在 `http://localhost:8501`，接口在 `http://localhost:8000`。镜像构建时会生成样例数据和查重历史；接口的 `data/runtime/` 使用命名卷保存审核记录。
+
+只提供一个外部端口的平台可启动单容器模式：
+
+```bash
+docker build -t invoice-audit-agent .
+docker run -p 8501:8501 --env-file .env invoice-audit-agent scripts/start.sh
+```
+
+单容器模式通过 `PORT` 指定页面端口，接口只监听容器内部。Render 上创建 Docker Web Service，将 Docker Command 设为 `scripts/start.sh`，在平台环境变量中设置 `GEMINI_API_KEY`；页面使用平台提供的 `PORT`。Hugging Face Spaces 上选择 Docker SDK，在 Space 的 README 元数据中设置 `app_port: 8501`，将 Space 镜像的 Dockerfile `CMD` 改为 `["scripts/start.sh"]`，并在 Settings 中把 `GEMINI_API_KEY` 设为 Secret。密钥不要提交到仓库。部署平台重启后若需保留审核记录，还要配置持久化存储。
+
+GitHub Actions 在 push 和 pull request 时先用 Python 3.12 运行离线测试，再执行 `docker build .` 验证镜像构建；不会调用真实模型或推送镜像。
+
+## 项目结构
+
+```
+data/        报销制度、数据生成器
+app/         Agent 核心代码（schemas、工具、编排、接口）
+app/graph/   LangGraph 核对流程
+ui/          Streamlit 页面
+eval/        评测脚本
+tests/       pytest 测试
+scripts/     单容器启动脚本
+Dockerfile、docker-compose.yml、.dockerignore   容器部署配置
+.github/workflows/ci.yml   离线测试与镜像构建
+```
+
+## 路线图
+
+- [x] 阶段 0：项目骨架
+- [x] 阶段 1：合成数据 + 测试
+- [x] 阶段 2：四个工具 + 测试
+- [x] 阶段 3：字段抽取（LLM + Pydantic）
+- [x] 阶段 4：LangGraph 编排
+- [x] 阶段 5：FastAPI + Streamlit + 人工复核
+- [x] 阶段 6：评测（100+ 样本，模型 / prompt 对比）
+- [ ] 阶段 7：Docker、CI、部署

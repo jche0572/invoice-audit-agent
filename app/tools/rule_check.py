@@ -1,0 +1,155 @@
+"""规则检查工具：检查 P01、P05–P11 的日期、限额和项目类别。
+
+输入发票与报销单，返回 list[Finding]；没有违反规则就返回空列表。
+"""
+
+import re
+
+from app.policy_rules import (
+    EXPIRY_DAYS,
+    HOTEL_LIMIT,
+    LARGE_AMOUNT,
+    MEAL_LIMIT_PER_PERSON,
+    OFFICE_LIMIT,
+    TIER1_CITIES,
+    TRANSPORT_LIMIT,
+)
+from app.schemas import Category, Claim, Decision, Finding, Invoice
+
+
+# ---------- 项目识别 ----------
+
+
+def tax_category(item: str) -> str | None:
+    """提取星号中的税收分类，如 "*餐饮服务*餐费" → "餐饮服务"。"""
+    # 只看项目名的税收分类；销售方叫「某某酒店」不能因此被当成酒类。
+    match = re.search(r"\*([^*]+)\*", item)
+    return match.group(1) if match else None
+
+
+def item_category(item: str) -> Category | None:
+    """根据税收分类判断发票项目的报销类别。"""
+    category = tax_category(item)
+    if category == "餐饮服务":
+        return Category.MEAL
+    if category == "住宿服务":
+        return Category.HOTEL
+    if category == "运输服务":
+        return Category.TRANSPORT
+    if category in ("文具", "计算机外部设备"):
+        return Category.OFFICE
+    return None
+
+
+def is_non_reimbursable(item: str) -> bool:
+    """判断发票项目是否属于制度规定的不予报销项目。"""
+    return tax_category(item) in ("烟草制品", "酒", "预付卡销售") or any(
+        word in item for word in ("购物卡", "礼品卡", "预付卡")
+    )
+
+
+# ---------- 制度检查 ----------
+
+
+def check_rules(invoice: Invoice, claim: Claim) -> list[Finding]:
+    """找出违反日期、费用标准及项目类别规则的问题。"""
+    findings: list[Finding] = []
+    days = (claim.submit_date - invoice.issue_date).days
+    # 制度写的是「不得超过 90 天」，所以正好 90 天仍可通过。
+    if days > EXPIRY_DAYS:
+        findings.append(
+            Finding(
+                policy="P01",
+                decision=Decision.REJECT,
+                message=f"开票至提交相隔 {days} 天，超过 {EXPIRY_DAYS} 天时限",
+            )
+        )
+
+    # P05–P08 按报销单填写的类别检查；发票类别不符由 P10 单独处理。
+    # 一张报销单只填一个类别，因此这四条用 if/elif 互斥。
+    if claim.category == Category.MEAL and claim.attendees:
+        per_person = invoice.total_amount / claim.attendees
+        if per_person > MEAL_LIMIT_PER_PERSON:
+            findings.append(
+                Finding(
+                    policy="P05",
+                    decision=Decision.REJECT,
+                    message=f"人均 {per_person:.2f} 元，超过 {MEAL_LIMIT_PER_PERSON} 元上限",
+                )
+            )
+    elif claim.category == Category.HOTEL and claim.nights:
+        per_night = invoice.total_amount / claim.nights
+        limit = HOTEL_LIMIT["tier1" if claim.city in TIER1_CITIES else "other"]
+        if per_night > limit:
+            findings.append(
+                Finding(
+                    policy="P06",
+                    decision=Decision.REJECT,
+                    message=f"{claim.city}每晚 {per_night:.2f} 元，超过 {limit} 元上限",
+                )
+            )
+    elif claim.category == Category.TRANSPORT and invoice.total_amount > TRANSPORT_LIMIT:
+        # 超标交通费可附行程说明后报销，所以交人工复核而非直接驳回。
+        findings.append(
+            Finding(
+                policy="P07",
+                decision=Decision.HUMAN_REVIEW,
+                message=f"交通费 {invoice.total_amount:.2f} 元，超过 {TRANSPORT_LIMIT} 元上限，需附行程说明",
+            )
+        )
+    elif claim.category == Category.OFFICE and invoice.total_amount > OFFICE_LIMIT:
+        findings.append(
+            Finding(
+                policy="P08",
+                decision=Decision.REJECT,
+                message=f"办公用品 {invoice.total_amount:.2f} 元，超过 {OFFICE_LIMIT} 元上限",
+            )
+        )
+
+    if is_non_reimbursable(invoice.item):
+        findings.append(
+            Finding(
+                policy="P09",
+                decision=Decision.REJECT,
+                message=f"发票项目 {invoice.item} 属于不予报销项目",
+            )
+        )
+    else:
+        # 烟酒、购物卡本就不属于报销类别；命中 P09 后再报 P10 只是重复。
+        category = item_category(invoice.item)
+        if category is not None and category != claim.category:
+            findings.append(
+                Finding(
+                    policy="P10",
+                    decision=Decision.HUMAN_REVIEW,
+                    message=f"发票项目属于{category.value}，报销单填写{claim.category.value}",
+                )
+            )
+
+    # P11 说的是「单笔报销金额」，因此看报销单金额而非发票金额。
+    if claim.claim_amount > LARGE_AMOUNT:
+        findings.append(
+            Finding(
+                policy="P11",
+                decision=Decision.HUMAN_REVIEW,
+                message=f"报销金额 {claim.claim_amount:.2f} 元，超过 {LARGE_AMOUNT} 元，需人工复核",
+            )
+        )
+    return findings
+
+
+# ---------- 单据信息一致 ----------
+
+
+def check_invoice_no(invoice: Invoice, claim: Claim) -> list[Finding]:
+    """发票号与报销单不一致时，按 P12 转人工复核。"""
+    # 阶段 3 以前发票号直接取自标准答案；现在由 LLM 读 PDF，必须核对两处号码。
+    if claim.invoice_no == invoice.invoice_no:
+        return []
+    return [
+        Finding(
+            policy="P12",
+            decision=Decision.HUMAN_REVIEW,
+            message=f"报销单发票号 {claim.invoice_no} 与发票上的 {invoice.invoice_no} 不一致",
+        )
+    ]

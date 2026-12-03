@@ -1,0 +1,88 @@
+"""发票字段抽取入口：先读 PDF 文本，再用 LLM 填写 Invoice。
+
+输入 PDF 路径和 LLMClient，返回 ExtractionResult；字段校验失败只重试一次。
+"""
+
+from pathlib import Path
+
+from pydantic import ValidationError
+
+from app.extraction.pdf_text import read_pdf_text
+from app.llm import LLMClient
+from app.schemas import ExtractionResult, Invoice
+
+
+# ---------- 抽取要求 ----------
+
+MAX_ATTEMPTS = 2
+
+PROMPTS = {"v1": """请从发票中提取 Invoice 的九个字段，返回 JSON。
+开票日期统一写成 YYYY-MM-DD。
+金额只写数字，不带 ¥ 符号或千分位逗号。
+税率写成小数：6% 写 0.06，「不征税」写 0。
+发票号码原样保留 20 位，必须当字符串处理，不能丢掉前导 0。
+只照抄发票所写的内容，不计算、不修正任何金额或字段错误。
+发票本身算不平正是后续 P04 要查的问题，不能替发票改对。"""}
+PROMPTS["v2"] = PROMPTS["v1"] + """
+金额以阿拉伯数字为准，忽略旁边的中文大写金额；去掉 ¥ 和千分位逗号。
+把 2026年10月01日 等中文日期写成 YYYY-MM-DD。
+税率「免税」和「不征税」都写成 0。
+若 PDF 只有扫描图片，请仔细读取图像中的每个字段，尤其是发票号码。"""
+EXTRACTION_PROMPT = PROMPTS["v1"]
+
+
+# ---------- 字段抽取 ----------
+
+
+def extract_invoice(pdf_path: Path, client: LLMClient, prompt_version: str = "v1") -> ExtractionResult:
+    """从发票 PDF 提取并校验字段，失败时返回原因而不抛校验异常。"""
+    raw_text = read_pdf_text(pdf_path)
+    source = "text" if raw_text else "pdf"
+    pdf_bytes = None if raw_text else pdf_path.read_bytes()
+    if raw_text:
+        prompt = PROMPTS[prompt_version] + f"\n\n发票文本：\n{raw_text}"
+    else:
+        prompt = PROMPTS[prompt_version] + "\n\n请读取附带的 PDF 发票。"
+    error: str | None = None
+
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        try:
+            response = client.generate_json(prompt, Invoice, pdf_bytes=pdf_bytes)
+        # SDK 的网络、额度、配置等异常类型各异，统一转成抽取失败结果。
+        except Exception as exc:
+            # 这类调用故障重试一次通常无用；只对字段校验失败重试。
+            code = getattr(exc, "code", None)
+            return ExtractionResult(
+                invoice=None,
+                source=source,
+                raw_text=raw_text,
+                error=f"模型调用失败：{type(exc).__name__}: {exc}",
+                attempts=attempt,
+                failure="call",
+                status_code=code if type(code) is int else None,
+            )
+        try:
+            invoice = Invoice.model_validate_json(response)
+            return ExtractionResult(
+                invoice=invoice,
+                source=source,
+                raw_text=raw_text,
+                error=None,
+                attempts=attempt,
+                failure=None,
+                status_code=None,
+            )
+        except ValidationError as exc:
+            error = str(exc)
+            # 只反馈字段校验错误；模型不能据此计算或修正发票原有金额。
+            prompt += f"\n\n上次输出未通过字段校验：\n{error}\n请按原发票内容重新输出。"
+
+    return ExtractionResult(
+        invoice=None,
+        source=source,
+        raw_text=raw_text,
+        error=error,
+        attempts=MAX_ATTEMPTS,
+        failure="validation",
+        status_code=None,
+    )

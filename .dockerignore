@@ -1,0 +1,14 @@
+# 密钥和本地环境
+.env
+.venv*
+
+# 缓存与版本控制
+__pycache__/
+.pytest_cache/
+.claude/
+.git/
+
+# 构建时重新生成的数据和本地运行结果
+data/generated*
+data/runtime/
+eval/results/

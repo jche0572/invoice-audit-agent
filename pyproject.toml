@@ -1,0 +1,9 @@
+[project]
+name = "invoice-audit-agent"
+version = "0.1.0"
+description = "财务单据核对 Agent：LLM 理解与判断 + 代码计算与查询 + 人工复核"
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

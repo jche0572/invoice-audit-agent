@@ -1,0 +1,32 @@
+services:
+  # 接口保存审核记录，健康检查使用 Python 标准库。
+  api:
+    build: .
+    image: invoice-audit-agent
+    ports:
+      - "8000:8000"
+    env_file: .env
+    volumes:
+      - audit_runtime:/app/data/runtime
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  # 页面复用同一镜像，并通过服务名访问接口。
+  ui:
+    build: .
+    image: invoice-audit-agent
+    command: ["streamlit", "run", "ui/app.py", "--server.headless", "true", "--server.address", "0.0.0.0", "--server.port", "8501"]
+    ports:
+      - "8501:8501"
+    environment:
+      API_URL: http://api:8000
+    depends_on:
+      api:
+        condition: service_healthy
+
+# 审核数据库和上传文件跨容器重启保留。
+volumes:
+  audit_runtime:
