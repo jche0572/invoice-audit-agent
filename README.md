@@ -17,7 +17,9 @@ An LLM agent that audits expense claims against invoices and a reimbursement pol
 
 **设计原则：LLM 负责理解发票和撰写理由，计算、查询和最终结论由代码控制。**
 
-> 🚧 开发中。当前完成：阶段 0（项目骨架）、阶段 1（合成数据）、阶段 2（四个工具 + 测试）、阶段 3（字段抽取）、阶段 4（LangGraph 编排）、阶段 5（接口与人工复核）。
+**在线演示：https://invoice-audit-agent-zb71.onrender.com**（Render 免费实例，闲置后首次打开需等待约 1 分钟唤醒；审核记录在重启后清空。）
+
+阶段 0–7 已全部完成：合成数据、四个核对工具、字段抽取、LangGraph 编排、人工复核界面、评测（最难数据集 120 张结论准确率 99.2%、漏拦 0）、Docker 与 CI 部署。
 
 ## 快速开始
 
@@ -189,9 +191,13 @@ docker build -t invoice-audit-agent .
 docker run -p 8501:8501 --env-file .env invoice-audit-agent
 ```
 
-单容器模式通过 `PORT` 指定页面端口，接口只监听容器内部。项目部署到 Hugging Face Docker Space：GitHub `main` 分支的 CI 成功后，`sync-hf.yml` 将该提交推送到 Space；也可手动触发同步。首次部署需配置三项：在 Space Secrets 中添加 `GEMINI_API_KEY`；在 GitHub Actions Secrets 中添加 `HF_TOKEN`（具有写入权限的 Hugging Face token）；在 GitHub Actions Variables 中设置 `HF_SPACE` 为 `<hf用户名>/invoice-audit-agent`。密钥不要提交到仓库。免费 Space 无持久化存储，审核记录在重启后清空；闲置 48 小时后会休眠。Render 部署可另行使用 Docker Web Service。
+单容器模式通过 `PORT` 指定页面端口，接口只监听容器内部。
 
-GitHub Actions 在 push 和 pull request 时先用 Python 3.12 运行离线测试，再执行 `docker build .` 验证镜像构建；CI 不调用真实模型，Space 同步仅在 CI 成功后执行。
+**线上部署（Render）**：在 Render 新建 Docker Web Service，来源填公开仓库地址，选 `main` 分支和免费套餐，环境变量添加 `GEMINI_API_KEY`。镜像默认启动单容器模式，自动使用 Render 分配的端口。用公开仓库地址部署时不会随推送自动更新，需要在控制台点 Manual Deploy。免费实例闲置 15 分钟会休眠，也没有持久化存储。
+
+**Hugging Face Spaces（备选）**：README 开头的配置和 `sync-hf.yml` 保留可用，但目前 Docker Space 需要付费 PRO。启用时在 Space Secrets 添加 `GEMINI_API_KEY`，在 GitHub 添加 Secret `HF_TOKEN` 和 Variable `HF_SPACE`（`<hf用户名>/invoice-audit-agent`）；未设置 `HF_SPACE` 时同步会自动跳过。密钥不要提交到仓库。
+
+GitHub Actions 在 push 和 pull request 时先用 Python 3.12 运行离线测试，再执行 `docker build .` 验证镜像构建；CI 不调用真实模型。
 
 ## 项目结构
 
@@ -217,4 +223,4 @@ Dockerfile、docker-compose.yml、.dockerignore   容器部署配置
 - [x] 阶段 4：LangGraph 编排
 - [x] 阶段 5：FastAPI + Streamlit + 人工复核
 - [x] 阶段 6：评测（100+ 样本，模型 / prompt 对比）
-- [ ] 阶段 7：Docker、CI、部署
+- [x] 阶段 7：Docker、CI、部署
