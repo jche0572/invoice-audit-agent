@@ -19,13 +19,14 @@ from eval.rate_limit import MAX_RATE_LIMIT_RETRIES, RATE_LIMIT_WAIT_SECONDS, Rat
 
 
 def read_cases(path: Path | None) -> list[dict[str, Any]]:
-    """读取每张最新记录，旧的模型调用失败留待续跑。"""
+    """读取每张最新记录，新旧调用失败都留待续跑。"""
     latest = {case["claim_id"]: case for case in (
         json.loads(line) for line in path.read_text("utf-8").splitlines()
     )} if path and path.exists() else {}
     return [case for case in latest.values() if not (
         (case.get("review_reason") or "").startswith("模型调用失败")
         or (case.get("error") or "").startswith("模型调用失败")
+        or case.get("extraction_failure") == "call"
     )]
 
 

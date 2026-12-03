@@ -75,9 +75,10 @@ def create_app(service: AuditService | None = None) -> FastAPI:
     @app.get("/audits", response_model=list[AuditStatus])
     def list_audits(
         status: Literal["pending_review", "done"] | None = None,
+        employee: str | None = None,
         audit_service: AuditService = Depends(get_service),
     ) -> list[AuditStatus]:
-        return audit_service.list_audits(status)
+        return audit_service.list_audits(status, employee)
 
     @app.get("/audits/{audit_id}", response_model=AuditStatus)
     def get_audit(audit_id: str, audit_service: AuditService = Depends(get_service)) -> AuditStatus:

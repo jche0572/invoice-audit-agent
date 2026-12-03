@@ -10,9 +10,11 @@ import pytest
 from pydantic import BaseModel
 
 from app.graph.audit import audit_claim, build_graph
-from app.schemas import Claim, Decision, ErrorType, Invoice, Judgment, Label
+from app.graph.nodes import human_review_node
+from app.schemas import Claim, Decision, ErrorType, ExtractionResult, Invoice, Judgment, Label
 from data.generate import build_sample, new_invoice_no
 from eval.eval_audit import evaluate_audits
+from eval.eval_extraction import read_cases
 from eval.rate_limit import RateLimitedClient
 
 
@@ -112,6 +114,44 @@ def test_extraction_failure_skips_check_and_judge(monkeypatch: pytest.MonkeyPatc
     assert report.baseline_decision is None
     assert report.judge_source == "template"
     assert client.calls == [Invoice]
+    assert report.review_reason == "发票自动识别暂时不可用，本单已转人工复核。"
+    assert report.reasons == [report.review_reason]
+    assert "RuntimeError" in report.extraction.error
+
+
+@pytest.mark.parametrize(
+    ("failure", "status_code", "error", "expected"),
+    [
+        ("call", 429, "Quota PerDay exceeded", "发票自动识别暂时不可用，本单已转人工复核。"),
+        ("call", 503, "Service unavailable", "发票自动识别暂时不可用，本单已转人工复核。"),
+        ("validation", None, "Invalid invoice fields", "发票自动识别结果不完整，本单已转人工复核。"),
+        (None, None, "Unknown error", "发票自动识别结果不完整，本单已转人工复核。"),
+    ],
+)
+def test_extraction_failure_reason_and_log(
+    failure: str | None, status_code: int | None, error: str, expected: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """报告只写业务原因，服务器日志保留定位故障所需原文。"""
+    claim, _, _ = sample()
+    extraction = ExtractionResult(
+        invoice=None,
+        source="text",
+        raw_text="",
+        error=error,
+        attempts=1,
+        failure=failure,
+        status_code=status_code,
+    )
+    update = human_review_node({"claim": claim, "extraction": extraction})
+    assert update["review_reason"] == expected
+    assert update["judgment"].reasons == [expected]
+    assert not any(word in expected.lower() for word in ("429", "quota", "额度", "模型"))
+    assert len(caplog.records) == 1
+    assert caplog.records[0].levelname == "WARNING"
+    assert claim.claim_id in caplog.text
+    assert f"failure={failure}" in caplog.text
+    assert error in caplog.text
 
 
 def test_reject_cannot_be_changed_by_escalation() -> None:
@@ -236,6 +276,21 @@ def test_audit_eval_spaces_both_llm_calls() -> None:
     assert result["decision_accuracy"] == 1.0
     assert result["policy_accuracy"] == 1.0
     assert result["confusion_matrix"]["approve"]["approve"] == 1
+    assert result["cases"][0]["extraction_failure"] is None
+
+
+def test_audit_eval_records_call_failure(tmp_path: Path) -> None:
+    """审核结果写入失败类型，新文案的调用故障仍可续跑。"""
+    claim, label, history = sample()
+    client = FakeClient(label.invoice)
+    client.invoice_error = RuntimeError("Quota exceeded")
+    path = tmp_path / "audit.jsonl"
+    result = evaluate_audits(
+        [(claim, label)], Path("unused"), history,
+        RateLimitedClient(client, interval=0), case_path=path,
+    )
+    assert result["cases"][0]["extraction_failure"] == "call"
+    assert read_cases(path) == []
 
 
 def test_audit_eval_lists_missed_rejections() -> None:

@@ -48,8 +48,12 @@ class AuditService:
         self.lock = threading.Lock()
         self.conn.execute("""CREATE TABLE IF NOT EXISTS audits (
             audit_id TEXT PRIMARY KEY, claim_id TEXT NOT NULL, invoice_no TEXT NOT NULL,
-            status TEXT NOT NULL, final_decision TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+            status TEXT NOT NULL, final_decision TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+            employee TEXT
         )""")
+        # 旧库保留原有审核记录，只补上员工列。
+        if "employee" not in {row["name"] for row in self.conn.execute("PRAGMA table_info(audits)")}:
+            self.conn.execute("ALTER TABLE audits ADD COLUMN employee TEXT")
         self.conn.commit()
         self.graph = build_graph(client, SqliteSaver(self.conn, serde=JsonPlusSerializer(allowed_msgpack_modules=CHECKPOINT_TYPES)), pause_for_review=True)
 
@@ -68,7 +72,7 @@ class AuditService:
         pending = AuditReport.model_validate(snapshot.interrupts[0].value) if snapshot.interrupts else None
         report = AuditReport.model_validate(snapshot.values["report"]) if row["status"] == "done" else None
         return AuditStatus(
-            audit_id=row["audit_id"], claim_id=row["claim_id"], status=row["status"],
+            audit_id=row["audit_id"], claim_id=row["claim_id"], employee=row["employee"], status=row["status"],
             created_at=datetime.fromisoformat(row["created_at"]),
             updated_at=datetime.fromisoformat(row["updated_at"]), report=report, pending=pending,
         )
@@ -89,8 +93,9 @@ class AuditService:
             pending = bool(self.graph.get_state(config).interrupts)
             decision = None if pending else result["report"].decision.value
             self.conn.execute(
-                "INSERT INTO audits VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (audit_id, claim.claim_id, claim.invoice_no, "pending_review" if pending else "done", decision, now, now),
+                """INSERT INTO audits (audit_id, claim_id, invoice_no, status, final_decision,
+                   created_at, updated_at, employee) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (audit_id, claim.claim_id, claim.invoice_no, "pending_review" if pending else "done", decision, now, now, claim.employee),
             )
             self.conn.commit()
             return self._status(self.conn.execute("SELECT * FROM audits WHERE audit_id = ?", (audit_id,)).fetchone())
@@ -103,13 +108,19 @@ class AuditService:
                 raise KeyError(audit_id)
             return self._status(row)
 
-    def list_audits(self, status: str | None = None) -> list[AuditStatus]:
-        """按时间倒序列出审核，可筛选待复核或已完成。"""
+    def list_audits(self, status: str | None = None, employee: str | None = None) -> list[AuditStatus]:
+        """按时间倒序列出审核，可筛选状态和员工。"""
         with self.lock:
-            if status is None:
-                rows = self.conn.execute("SELECT * FROM audits ORDER BY created_at DESC").fetchall()
-            else:
-                rows = self.conn.execute("SELECT * FROM audits WHERE status = ? ORDER BY created_at DESC", (status,)).fetchall()
+            filters = []
+            params = []
+            if status is not None:
+                filters.append("status = ?")
+                params.append(status)
+            if employee is not None:
+                filters.append("employee = ?")
+                params.append(employee)
+            where = f" WHERE {' AND '.join(filters)}" if filters else ""
+            rows = self.conn.execute(f"SELECT * FROM audits{where} ORDER BY created_at DESC", params).fetchall()
             return [self._status(row) for row in rows]
 
     def review(self, audit_id: str, review: ReviewInput) -> AuditStatus:
@@ -119,6 +130,8 @@ class AuditService:
             row = self.conn.execute("SELECT * FROM audits WHERE audit_id = ?", (audit_id,)).fetchone()
             if row is None:
                 raise KeyError(audit_id)
+            if review.reviewer == row["employee"]:
+                raise ValueError("不能复核自己提交的报销单")
             if row["status"] != "pending_review":
                 raise ValueError("该审核不在待复核状态")
             if review.decision == Decision.APPROVE:

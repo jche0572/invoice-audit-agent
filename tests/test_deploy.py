@@ -52,3 +52,19 @@ def test_hf_sync_uses_configured_token_and_space() -> None:
     assert "vars.HF_SPACE" in workflow
     assert "https://hf:${HF_TOKEN}@huggingface.co/spaces/${HF_SPACE}" in workflow
     assert "hf_" not in workflow
+
+
+def test_ui_employees_match_generator():
+    """界面不能 import data（streamlit 的导入路径只有 ui/），名单要与生成器保持一致。"""
+    import ast
+    from pathlib import Path
+
+    from data.generate import EMPLOYEES
+
+    source = Path(__file__).resolve().parents[1] / "ui" / "app.py"
+    tree = ast.parse(source.read_text(encoding="utf-8"))
+    imports = [node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)]
+    assert not any((module or "").startswith(("data", "app")) for module in imports)
+    names = next(node.value for node in tree.body if isinstance(node, ast.Assign)
+                 and getattr(node.targets[0], "id", "") == "EMPLOYEES")
+    assert ast.literal_eval(names) == EMPLOYEES

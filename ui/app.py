@@ -12,22 +12,30 @@ import requests
 import streamlit as st
 
 
+
 # ---------- 接口与样例 ----------
 
 API_URL = os.getenv("API_URL", "http://localhost:8000").rstrip("/")
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLES = ROOT / "data" / "generated" / "claims.jsonl"
 DECISIONS = {"approve": "通过", "reject": "驳回", "human_review": "待人工复核"}
+STATUSES = {"pending_review": "待复核", "done": "已完成"}
+# 与 data/generate.py 的 EMPLOYEES 一致。streamlit 只把 ui/ 放进导入路径，不能直接 import data。
+EMPLOYEES = ["张伟", "李娜", "王强", "刘洋", "陈静", "杨帆", "赵磊", "黄敏", "周杰", "吴婷"]
+REVIEWERS = ["王芳", "孙丽"]
 
 
 def request(method: str, path: str, **kwargs) -> dict | list | None:
     """统一显示接口错误，避免页面因服务未启动而中断。"""
     try:
         response = requests.request(method, f"{API_URL}{path}", timeout=90, **kwargs)
-        response.raise_for_status()
+        if not response.ok:
+            detail = response.json().get("detail")
+            st.error(detail if isinstance(detail, str) else "接口请求失败，请检查输入后重试。")
+            return None
         return response.json()
-    except requests.RequestException as exc:
-        st.error(f"接口请求失败：{exc}")
+    except (requests.RequestException, ValueError):
+        st.error("接口请求失败，请确认服务已启动并重试。")
         return None
 
 
@@ -52,7 +60,7 @@ def show_report(report: dict) -> None:
     if extraction["invoice"]:
         st.json(extraction["invoice"])
     else:
-        st.write(extraction["error"] or "发票字段抽取失败")
+        st.write("发票自动识别失败，请人工核对发票原件。")
     if report.get("review"):
         review = report["review"]
         st.markdown("**人工复核留痕**")
@@ -64,10 +72,11 @@ def show_report(report: dict) -> None:
 # ---------- 提交报销 ----------
 
 
-def submit_tab() -> None:
+def submit_tab(employee: str) -> None:
     samples = []
     if SAMPLES.exists():
-        samples = [json.loads(line) for line in SAMPLES.read_text(encoding="utf-8").splitlines() if line]
+        samples = [row for line in SAMPLES.read_text(encoding="utf-8").splitlines()
+                   if line and (row := json.loads(line)).get("employee") == employee]
     choices = ["手动填写"] + [sample["claim_id"] for sample in samples]
     selected = st.selectbox("用样例数据", choices)
     sample = next((row for row in samples if row["claim_id"] == selected), {})
@@ -77,7 +86,7 @@ def submit_tab() -> None:
 
     with st.form("claim_form"):
         claim_id = st.text_input("报销单编号", value=sample.get("claim_id", ""))
-        employee = st.text_input("员工", value=sample.get("employee", ""))
+        st.text_input("员工", value=employee, disabled=True)
         department = st.text_input("部门", value=sample.get("department", ""))
         submit_date = st.date_input("提交日期", value=date.fromisoformat(sample.get("submit_date", date.today().isoformat())))
         categories = ["餐饮", "住宿", "交通", "办公用品"]
@@ -109,18 +118,21 @@ def submit_tab() -> None:
             st.success(f"审核编号：{result['audit_id']}")
             show_report(result["pending"] or result["report"])
 
-    st.markdown("### 已提交审核")
-    audits = request("GET", "/audits")
+
+def my_audits_tab(employee: str) -> None:
+    audits = request("GET", "/audits", params={"employee": employee})
+    if audits == []:
+        st.info("你还没有提交过报销。")
     if audits:
         for audit in audits:
-            with st.expander(f"{audit['claim_id']} · {audit['audit_id']} · {audit['status']}"):
+            with st.expander(f"{audit['claim_id']} · {STATUSES[audit['status']]}"):
                 show_report(audit["pending"] or audit["report"])
 
 
 # ---------- 人工复核 ----------
 
 
-def review_tab() -> None:
+def review_tab(reviewer: str) -> None:
     audits = request("GET", "/audits", params={"status": "pending_review"})
     if audits is None:
         return
@@ -128,10 +140,11 @@ def review_tab() -> None:
         st.info("目前没有待复核单据。")
         return
     for audit in audits:
-        with st.expander(f"{audit['claim_id']} · {audit['audit_id']}", expanded=True):
+        # 标题带上提交人，复核员一眼能看出是谁的单子。
+        with st.expander(f"{audit['claim_id']} · 提交人：{audit.get('employee') or '未知'}", expanded=True):
             show_report(audit["pending"])
             with st.form(f"review_{audit['audit_id']}"):
-                reviewer = st.text_input("复核人")
+                st.write(f"复核人：{reviewer}")
                 decision = st.radio("人工决定", ["通过", "驳回"], horizontal=True)
                 comment = st.text_area("复核意见")
                 submitted = st.form_submit_button("提交复核")
@@ -142,7 +155,7 @@ def review_tab() -> None:
                 })
                 if result:
                     # 刷新后这张单会从待复核列表消失；toast 能跨刷新保留提示。
-                    st.toast(f"{audit['claim_id']} 复核已完成，可在「提交报销」页的已提交审核中查看。")
+                    st.toast(f"{audit['claim_id']} 复核已完成。")
                     st.rerun()
 
 
@@ -150,8 +163,19 @@ def review_tab() -> None:
 
 
 st.title("财务单据核对")
-submit_page, review_page = st.tabs(["提交报销", "待复核"])
-with submit_page:
-    submit_tab()
-with review_page:
-    review_tab()
+identity = st.sidebar.selectbox(
+    "当前身份",
+    [f"员工 · {name}" for name in EMPLOYEES] + [f"财务复核 · {name}" for name in REVIEWERS],
+)
+st.sidebar.caption("演示用身份切换；正式上线时身份来自公司统一登录。")
+role, name = identity.split(" · ", 1)
+if role == "员工":
+    submit_page, mine_page = st.tabs(["提交报销", "我的报销"])
+    with submit_page:
+        submit_tab(name)
+    with mine_page:
+        my_audits_tab(name)
+else:
+    (review_page,) = st.tabs(["待复核"])
+    with review_page:
+        review_tab(name)

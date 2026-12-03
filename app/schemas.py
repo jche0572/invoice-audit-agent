@@ -153,6 +153,7 @@ class AuditStatus(BaseModel):
 
     audit_id: str
     claim_id: str
+    employee: str | None = None
     status: Literal["pending_review", "done"]
     created_at: datetime
     updated_at: datetime

@@ -158,6 +158,7 @@ def test_audit_resume_retries_failed_review(tmp_path: Path, monkeypatch) -> None
                 cited_policies=label.violated_policies,
                 judge_source="llm",
                 review_reason=None,
+                extraction=SimpleNamespace(failure=None),
                 summary="完成",
                 reasons=[],
                 findings=[],
@@ -169,7 +170,19 @@ def test_audit_resume_retries_failed_review(tmp_path: Path, monkeypatch) -> None
                              case_path=path, prior_cases=read_cases(path))
     assert calls == [claim.claim_id]
     assert result["total"] == 1
+    assert result["cases"][0]["extraction_failure"] is None
     assert len(path.read_text().splitlines()) == 2
+
+
+def test_read_cases_retries_new_call_failure(tmp_path: Path) -> None:
+    """新版审核记录用失败类型识别续跑，校验失败仍保留。"""
+    path = tmp_path / "audit.jsonl"
+    rows = [
+        {"claim_id": "A", "extraction_failure": "call", "review_reason": "发票自动识别暂时不可用，本单已转人工复核。"},
+        {"claim_id": "B", "extraction_failure": "validation", "review_reason": "发票自动识别结果不完整，本单已转人工复核。"},
+    ]
+    path.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows))
+    assert [row["claim_id"] for row in read_cases(path)] == ["B"]
 
 
 def test_reasons_quota_keeps_completed_scores(tmp_path: Path) -> None:

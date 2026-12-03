@@ -4,6 +4,7 @@
 """
 
 from pathlib import Path
+import sqlite3
 
 import pytest
 from pydantic import ValidationError
@@ -113,6 +114,47 @@ def test_extraction_failure_pauses(tmp_path: Path) -> None:
     done = audit.review(pending.audit_id, ReviewInput(decision="reject", reviewer="财务", comment="无法核验"))
     assert done.report.decision == Decision.REJECT
     assert done.report.needs_review is True
+
+
+def test_list_audits_by_employee(tmp_path: Path) -> None:
+    claim, label, _ = sample(ErrorType.CATEGORY_MISMATCH)
+    audit = service(tmp_path, label.invoice)
+    first = audit.submit(claim, Path("unused.pdf"))
+    other = claim.model_copy(update={"claim_id": "C0002", "employee": "另一员工"})
+    audit.submit(other, Path("unused.pdf"))
+
+    assert [row.audit_id for row in audit.list_audits(employee=claim.employee)] == [first.audit_id]
+    assert [row.audit_id for row in audit.list_audits("pending_review", claim.employee)] == [first.audit_id]
+    assert audit.list_audits("done", claim.employee) == []
+    assert first.employee == claim.employee
+
+
+def test_employee_cannot_review_own_claim(tmp_path: Path) -> None:
+    claim, label, _ = sample(ErrorType.CATEGORY_MISMATCH)
+    audit = service(tmp_path, label.invoice)
+    pending = audit.submit(claim, Path("unused.pdf"))
+    own_review = ReviewInput(decision="approve", reviewer=claim.employee, comment="确认")
+
+    with pytest.raises(ValueError, match="^不能复核自己提交的报销单$"):
+        audit.review(pending.audit_id, own_review)
+    assert audit.get(pending.audit_id).status == "pending_review"
+
+    audit.review(pending.audit_id, ReviewInput(decision="reject", reviewer="王芳", comment="驳回"))
+    with pytest.raises(ValueError, match="^不能复核自己提交的报销单$"):
+        audit.review(pending.audit_id, own_review)
+
+
+def test_old_audits_table_adds_employee(tmp_path: Path) -> None:
+    db_path = tmp_path / "audit.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("""CREATE TABLE audits (
+            audit_id TEXT PRIMARY KEY, claim_id TEXT NOT NULL, invoice_no TEXT NOT NULL,
+            status TEXT NOT NULL, final_decision TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+        )""")
+    claim, label, _ = sample(ErrorType.CATEGORY_MISMATCH)
+    audit = service(tmp_path, label.invoice)
+    assert "employee" in {row["name"] for row in audit.conn.execute("PRAGMA table_info(audits)")}
+    assert audit.submit(claim, Path("unused.pdf")).employee == claim.employee
 
 
 def test_pause_requires_checkpointer() -> None:

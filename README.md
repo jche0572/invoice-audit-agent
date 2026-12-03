@@ -111,6 +111,8 @@ python -m eval.eval_audit --n 5
 
 接口运行的图在 `human_review` 节点用 LangGraph `interrupt` 暂停，把含发现、制度原文、理由和抽取结果的报告草稿交给复核人。人工提交通过或驳回后，`Command(resume=...)` 从 SQLite 检查点恢复图，最终报告保留原规则结论和复核留痕。直接调用 `audit_claim` 和批量评测仍按阶段 4 方式运行，不等待人工。
 
+页面可切换员工和财务复核员身份：员工提交并查看自己的报销，财务复核员处理共用待复核队列；提交人不能复核自己的单据。身份切换仅供演示，接口层尚未做登录鉴权；正式上线需接入公司 SSO 和令牌校验。
+
 先准备模型密钥和样例数据，再分别启动接口与页面：
 
 ```bash
@@ -128,7 +130,7 @@ streamlit run ui/app.py
 | 接口 | 用途 |
 |---|---|
 | `POST /audits` | multipart 提交 `claim` JSON 字符串和 `file` PDF |
-| `GET /audits?status=pending_review` | 列出待复核审核；不传 `status` 列出全部 |
+| `GET /audits?status=pending_review` | 按 `status` 或 `employee` 筛选审核；不传参数列出全部 |
 | `GET /audits/{audit_id}` | 查看一条审核及报告或草稿 |
 | `POST /audits/{audit_id}/review` | 提交复核人、通过/驳回及意见 |
 | `GET /health` | 服务健康检查 |

@@ -4,6 +4,7 @@
 """
 
 import json
+import logging
 from datetime import datetime, timezone
 from typing import Literal
 
@@ -117,7 +118,17 @@ def auto_decision_node(state: AuditState) -> dict[str, object]:
 def human_review_node(state: AuditState, pause_for_review: bool = False) -> dict[str, object]:
     """无暂停时保留原结论；暂停时等待真实复核人决定。"""
     if state["extraction"].invoice is None:
-        reason = state["extraction"].error or "发票字段抽取失败"
+        extraction = state["extraction"]
+        # 原始故障只留在服务器日志和抽取结果中，报告使用业务文案。
+        logging.getLogger(__name__).warning(
+            "发票抽取失败 claim_id=%s failure=%s error=%s",
+            state["claim"].claim_id, extraction.failure, extraction.error,
+        )
+        reason = (
+            "发票自动识别暂时不可用，本单已转人工复核。"
+            if extraction.failure == "call"
+            else "发票自动识别结果不完整，本单已转人工复核。"
+        )
         update = {
             "decision": Decision.HUMAN_REVIEW,
             "needs_review": True,

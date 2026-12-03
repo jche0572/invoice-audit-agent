@@ -82,6 +82,25 @@ def test_duplicate_approval_returns_409(api: tuple[TestClient, dict]) -> None:
     assert client.get(f"/audits/{second['audit_id']}").json()["status"] == "pending_review"
 
 
+def test_employee_filter_and_own_review_conflict(api: tuple[TestClient, dict]) -> None:
+    client, claim = api
+    first = submit(client, claim).json()
+    other = {**claim, "claim_id": "C0002", "employee": "另一员工"}
+    submit(client, other)
+
+    rows = client.get("/audits", params={"employee": claim["employee"]})
+    assert rows.status_code == 200
+    assert [row["audit_id"] for row in rows.json()] == [first["audit_id"]]
+    assert first["employee"] == claim["employee"]
+
+    conflict = client.post(f"/audits/{first['audit_id']}/review", json={
+        "decision": "approve", "reviewer": claim["employee"], "comment": "确认"
+    })
+    assert conflict.status_code == 409
+    assert conflict.json()["detail"] == "不能复核自己提交的报销单"
+    assert client.get(f"/audits/{first['audit_id']}").json()["status"] == "pending_review"
+
+
 def test_uploaded_pdf_uses_audit_id(api: tuple[TestClient, dict], tmp_path: Path) -> None:
     client, claim = api
     response = submit(client, claim)

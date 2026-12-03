@@ -56,6 +56,7 @@ def evaluate_audits(
             "actual_policies": report.cited_policies,
             "judge_source": report.judge_source,
             "review_reason": report.review_reason,
+            "extraction_failure": report.extraction.failure,
             "summary": report.summary,
             "reasons": report.reasons,
             "findings": [finding.model_dump(mode="json") for finding in report.findings],
