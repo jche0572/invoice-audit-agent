@@ -1,3 +1,14 @@
+---
+title: 财务单据核对 Agent
+emoji: 🧾
+colorFrom: green
+colorTo: blue
+sdk: docker
+app_port: 8501
+pinned: false
+short_description: LLM 抽取发票 + 代码核对报销制度 + 人工复核
+---
+
 # 财务单据核对 Agent（Invoice Audit Agent）
 
 An LLM agent that audits expense claims against invoices and a reimbursement policy, with deterministic checks in code and a human-review checkpoint.
@@ -175,12 +186,12 @@ docker compose up --build
 
 ```bash
 docker build -t invoice-audit-agent .
-docker run -p 8501:8501 --env-file .env invoice-audit-agent scripts/start.sh
+docker run -p 8501:8501 --env-file .env invoice-audit-agent
 ```
 
-单容器模式通过 `PORT` 指定页面端口，接口只监听容器内部。Render 上创建 Docker Web Service，将 Docker Command 设为 `scripts/start.sh`，在平台环境变量中设置 `GEMINI_API_KEY`；页面使用平台提供的 `PORT`。Hugging Face Spaces 上选择 Docker SDK，在 Space 的 README 元数据中设置 `app_port: 8501`，将 Space 镜像的 Dockerfile `CMD` 改为 `["scripts/start.sh"]`，并在 Settings 中把 `GEMINI_API_KEY` 设为 Secret。密钥不要提交到仓库。部署平台重启后若需保留审核记录，还要配置持久化存储。
+单容器模式通过 `PORT` 指定页面端口，接口只监听容器内部。项目部署到 Hugging Face Docker Space：GitHub `main` 分支的 CI 成功后，`sync-hf.yml` 将该提交推送到 Space；也可手动触发同步。首次部署需配置三项：在 Space Secrets 中添加 `GEMINI_API_KEY`；在 GitHub Actions Secrets 中添加 `HF_TOKEN`（具有写入权限的 Hugging Face token）；在 GitHub Actions Variables 中设置 `HF_SPACE` 为 `<hf用户名>/invoice-audit-agent`。密钥不要提交到仓库。免费 Space 无持久化存储，审核记录在重启后清空；闲置 48 小时后会休眠。Render 部署可另行使用 Docker Web Service。
 
-GitHub Actions 在 push 和 pull request 时先用 Python 3.12 运行离线测试，再执行 `docker build .` 验证镜像构建；不会调用真实模型或推送镜像。
+GitHub Actions 在 push 和 pull request 时先用 Python 3.12 运行离线测试，再执行 `docker build .` 验证镜像构建；CI 不调用真实模型，Space 同步仅在 CI 成功后执行。
 
 ## 项目结构
 
@@ -194,6 +205,7 @@ tests/       pytest 测试
 scripts/     单容器启动脚本
 Dockerfile、docker-compose.yml、.dockerignore   容器部署配置
 .github/workflows/ci.yml   离线测试与镜像构建
+.github/workflows/sync-hf.yml   CI 成功后同步 Hugging Face Space
 ```
 
 ## 路线图

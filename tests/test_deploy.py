@@ -9,6 +9,8 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_docker_build_generates_samples() -> None:
     dockerfile = (ROOT / "Dockerfile").read_text()
     assert "python -m data.generate" in dockerfile
+    assert "useradd --create-home --uid 1000 app" in dockerfile
+    assert 'CMD ["scripts/start.sh"]' in dockerfile
 
 
 def test_dockerignore_excludes_env() -> None:
@@ -19,6 +21,7 @@ def test_dockerignore_excludes_env() -> None:
 def test_compose_connects_ui_to_api() -> None:
     compose = (ROOT / "docker-compose.yml").read_text()
     assert "  api:" in compose
+    assert 'command: ["uvicorn", "app.api:app", "--host", "0.0.0.0", "--port", "8000"]' in compose
     assert "  ui:" in compose
     assert "API_URL: http://api:8000" in compose
 
@@ -26,3 +29,26 @@ def test_compose_connects_ui_to_api() -> None:
 def test_ci_runs_pytest() -> None:
     workflow = (ROOT / ".github/workflows/ci.yml").read_text()
     assert "python -m pytest -q" in workflow
+
+
+def test_readme_has_space_front_matter() -> None:
+    readme = (ROOT / "README.md").read_text()
+    assert readme.startswith("---\n")
+    front_matter = readme.split("---\n", 2)[1]
+    assert "sdk: docker" in front_matter
+    assert "app_port: 8501" in front_matter
+    description = next(line for line in front_matter.splitlines() if line.startswith("short_description: "))
+    assert len(description.removeprefix("short_description: ")) <= 60
+
+
+def test_single_container_disables_proxy_upload_checks() -> None:
+    start = (ROOT / "scripts/start.sh").read_text()
+    assert "--server.enableXsrfProtection false --server.enableCORS false" in start
+
+
+def test_hf_sync_uses_configured_token_and_space() -> None:
+    workflow = (ROOT / ".github/workflows/sync-hf.yml").read_text()
+    assert "secrets.HF_TOKEN" in workflow
+    assert "vars.HF_SPACE" in workflow
+    assert "https://hf:${HF_TOKEN}@huggingface.co/spaces/${HF_SPACE}" in workflow
+    assert "hf_" not in workflow

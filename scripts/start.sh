@@ -14,4 +14,5 @@ api_pid=$!
     kill -TERM "$$"
 ) &
 export API_URL=http://127.0.0.1:8000
-exec streamlit run ui/app.py --server.headless true --server.address 0.0.0.0 --server.port "${PORT:-8501}"
+# HF 单容器经平台代理上传文件时，Streamlit 的 XSRF/CORS 校验会返回 403。
+exec streamlit run ui/app.py --server.headless true --server.address 0.0.0.0 --server.port "${PORT:-8501}" --server.enableXsrfProtection false --server.enableCORS false
