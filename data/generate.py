@@ -31,11 +31,11 @@ from reportlab.pdfgen import canvas
 from reportlab.lib.utils import ImageReader
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-from app.policy_rules import EXPIRY_DAYS, HOTEL_LIMIT, MEAL_LIMIT_PER_PERSON, TIER1_CITIES
+from app.policy_rules import EXPIRY_DAYS, HOTEL_LIMIT, MEAL_LIMIT_PER_PERSON, TIER1_CITIES, rules_for
 from app.schemas import Category, Claim, Decision, ErrorType, Invoice, Label
 from app.tools import run_all_checks, suggest_decision
 
-# ---------- 常量：与 policy.md 保持一致 ----------
+# ---------- 样本固定内容；制度数值由提交日期对应的配置决定 ----------
 
 OTHER_CITIES = ["杭州", "成都", "武汉", "西安", "南京"]
 
@@ -134,6 +134,7 @@ def build_sample(
 ) -> tuple[Claim, Label]:
     claim_id = f"C{idx:04d}"
     submit = random_submit_date(rng)
+    rules = rules_for(submit)
     issue = submit - timedelta(days=rng.randint(1, 60))
     attendees = city = nights = None
     violated: list[str] = []
@@ -142,7 +143,7 @@ def build_sample(
     if error == ErrorType.OVER_LIMIT:
         category = over_limit_category or rng.choice(list(Category))
     elif error == ErrorType.LARGE_AMOUNT:
-        category = Category.HOTEL  # 用住宿多晚达到 5000 元，避免同时触发单晚超标。
+        category = Category.HOTEL  # 用住宿多晚达到大额标准，避免同时触发单晚超标。
     elif error == ErrorType.CATEGORY_MISMATCH:
         category = None  # 下面单独处理
     else:
@@ -155,7 +156,7 @@ def build_sample(
         total = round(rng.uniform(100, 800), 2)
         if category == Category.MEAL:
             # 人均控制在限额内，避免同时触发 P05
-            attendees = max(1, int(total // 150) + 1)
+            attendees = max(1, int(total // (rules.meal_limit_per_person * 0.75)) + 1)
 
     elif error == ErrorType.CATEGORY_MISMATCH:
         # 发票是餐费或办公用品，报销单却填成交通 / 办公用品；金额都在各类限额内
@@ -168,7 +169,7 @@ def build_sample(
         )
         spec = CATEGORY_SPEC[invoice_cat]
         item, rate, seller = rng.choice(spec["items"]), spec["tax_rate"], rng.choice(spec["sellers"])
-        total = round(rng.uniform(40, 280), 2)
+        total = round(rng.uniform(40, min(280, rules.transport_limit - 20, rules.office_limit - 20)), 2)
 
     else:
         spec = CATEGORY_SPEC[category]
@@ -177,31 +178,41 @@ def build_sample(
 
         if category == Category.MEAL:
             attendees = rng.randint(1, 6)
-            per_person = rng.uniform(210, 400) if over else rng.uniform(60, 190)
+            per_person = (
+                rng.uniform(rules.meal_limit_per_person + 10, rules.meal_limit_per_person * 2)
+                if over else rng.uniform(rules.meal_limit_per_person * 0.3, rules.meal_limit_per_person * 0.95)
+            )
             total = round(per_person * attendees, 2)
             if over:
                 violated.append("P05")
         elif category == Category.HOTEL:
             tier = rng.choice(["tier1", "other"])
-            city = rng.choice(TIER1_CITIES if tier == "tier1" else OTHER_CITIES)
+            city = rng.choice(rules.tier1_cities if tier == "tier1" else OTHER_CITIES)
             nights = rng.randint(10, 12) if error == ErrorType.LARGE_AMOUNT else rng.randint(1, 4)
-            limit = HOTEL_LIMIT[tier]
+            limit = getattr(rules.hotel_limit, tier)
             if error == ErrorType.LARGE_AMOUNT:
                 tier = "tier1"
-                city = rng.choice(TIER1_CITIES)
-                limit = HOTEL_LIMIT[tier]
-                per_night = rng.uniform(510, 590)
+                city = rng.choice(rules.tier1_cities)
+                limit = rules.hotel_limit.tier1
+                per_night = rng.uniform(limit - 90, limit - 10)
+                nights = max(nights, int(rules.large_amount // per_night) + 1)
             else:
                 per_night = rng.uniform(limit + 20, limit + 400) if over else rng.uniform(limit * 0.5, limit - 10)
             total = round(per_night * nights, 2)
             if over:
                 violated.append("P06")
         elif category == Category.TRANSPORT:
-            total = round(rng.uniform(310, 480) if over else rng.uniform(20, 280), 2)
+            total = round(
+                rng.uniform(rules.transport_limit + 10, rules.transport_limit * 1.6)
+                if over else rng.uniform(20, rules.transport_limit - 20), 2
+            )
             if over:
                 violated.append("P07")
         else:  # 办公用品
-            total = round(rng.uniform(2100, 4500) if over else rng.uniform(50, 1800), 2)
+            total = round(
+                rng.uniform(rules.office_limit + 100, rules.office_limit * 2.25)
+                if over else rng.uniform(50, rules.office_limit * 0.9), 2
+            )
             if over:
                 violated.append("P08")
 
@@ -219,7 +230,7 @@ def build_sample(
 
     # 3. 日期和发票号
     if error == ErrorType.EXPIRED:
-        issue = submit - timedelta(days=rng.randint(EXPIRY_DAYS + 1, 200))
+        issue = submit - timedelta(days=rng.randint(rules.expiry_days + 1, max(200, rules.expiry_days + 2)))
     invoice_no = rng.choice(history_nos) if error == ErrorType.DUPLICATE else new_invoice_no(rng, used_nos)
     claim_no = new_invoice_no(rng, used_nos) if error == ErrorType.INVOICE_NO_MISMATCH else invoice_no
 

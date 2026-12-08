@@ -8,14 +8,11 @@ from pathlib import Path
 
 import pytest
 
+from app.policy_rules import rules_for
 from app.schemas import Category, Claim, Decision, ErrorType, Label
 from data.generate import (
     CATEGORY_SPEC,
-    EXPIRY_DAYS,
-    HOTEL_LIMIT,
-    MEAL_LIMIT_PER_PERSON,
     NON_REIMBURSABLE_ITEMS,
-    TIER1_CITIES,
     generate,
 )
 
@@ -49,15 +46,16 @@ def amounts_balance(label: Label) -> bool:
 
 def within_limit(claim: Claim, label: Label) -> bool:
     total = label.invoice.total_amount
+    rules = rules_for(claim.submit_date)
     if claim.category == Category.MEAL and claim.attendees:
-        return total / claim.attendees <= MEAL_LIMIT_PER_PERSON
+        return total / claim.attendees <= rules.meal_limit_per_person
     if claim.category == Category.HOTEL and claim.nights:
-        limit = HOTEL_LIMIT["tier1" if claim.city in TIER1_CITIES else "other"]
+        limit = rules.hotel_limit.tier1 if claim.city in rules.tier1_cities else rules.hotel_limit.other
         return total / claim.nights <= limit
     if claim.category == Category.TRANSPORT:
-        return total <= 300
+        return total <= rules.transport_limit
     if claim.category == Category.OFFICE:
-        return total <= 2000
+        return total <= rules.office_limit
     return True
 
 
@@ -83,7 +81,7 @@ def test_clean_samples_have_no_problems(dataset):
         assert label.expected_decision == Decision.APPROVE
         assert amounts_balance(label), claim.claim_id
         assert claim.claim_amount == label.invoice.total_amount, claim.claim_id
-        assert (claim.submit_date - label.invoice.issue_date).days <= EXPIRY_DAYS, claim.claim_id
+        assert (claim.submit_date - label.invoice.issue_date).days <= rules_for(claim.submit_date).expiry_days, claim.claim_id
         assert within_limit(claim, label), claim.claim_id
         assert label.invoice.invoice_no not in history, claim.claim_id
         assert item_category(label.invoice.item) == claim.category, claim.claim_id
@@ -97,7 +95,7 @@ def test_injected_errors_are_real(dataset):
         inv = label.invoice
         for err in label.error_types:
             if err == ErrorType.EXPIRED:
-                assert (claim.submit_date - inv.issue_date).days > EXPIRY_DAYS
+                assert (claim.submit_date - inv.issue_date).days > rules_for(claim.submit_date).expiry_days
             elif err == ErrorType.DUPLICATE:
                 assert inv.invoice_no in history
             elif err == ErrorType.CLAIM_MISMATCH:
@@ -122,7 +120,7 @@ def test_each_sample_has_single_error(dataset):
         err = label.error_types[0]
         inv = label.invoice
         if err != ErrorType.EXPIRED:
-            assert (claim.submit_date - inv.issue_date).days <= EXPIRY_DAYS, claim.claim_id
+            assert (claim.submit_date - inv.issue_date).days <= rules_for(claim.submit_date).expiry_days, claim.claim_id
         if err != ErrorType.DUPLICATE:
             assert inv.invoice_no not in history, claim.claim_id
         if err != ErrorType.AMOUNT_MISMATCH:
@@ -135,7 +133,7 @@ def detect_errors(claim: Claim, label: Label, history: set[str]) -> set[ErrorTyp
     """用客观规则从数据里把所有错误都找出来，不看标准答案。"""
     inv = label.invoice
     found = set()
-    if (claim.submit_date - inv.issue_date).days > EXPIRY_DAYS:
+    if (claim.submit_date - inv.issue_date).days > rules_for(claim.submit_date).expiry_days:
         found.add(ErrorType.EXPIRED)
     if inv.invoice_no in history:
         found.add(ErrorType.DUPLICATE)
@@ -145,7 +143,7 @@ def detect_errors(claim: Claim, label: Label, history: set[str]) -> set[ErrorTyp
         found.add(ErrorType.AMOUNT_MISMATCH)
     if not within_limit(claim, label):
         found.add(ErrorType.OVER_LIMIT)
-    if claim.claim_amount > 5000:
+    if claim.claim_amount > rules_for(claim.submit_date).large_amount:
         found.add(ErrorType.LARGE_AMOUNT)
     if claim.invoice_no != inv.invoice_no:
         found.add(ErrorType.INVOICE_NO_MISMATCH)

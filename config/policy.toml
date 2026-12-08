@@ -1,0 +1,22 @@
+# P01 expiry_days：开票至提交的时限（天）。
+# P03/P04 amount_tolerance：报销金额及发票计算的容差（元）。
+# P05 meal_limit_per_person：餐饮人均上限（元）。
+# P06 tier1_cities、hotel_limit.tier1/other：一线城市及住宿每晚上限（元）。
+# P07 transport_limit：交通费单张上限（元）。
+# P08 office_limit：办公用品单张上限（元）。
+# P11 large_amount：超过此金额转人工复核（元）。
+# 调整标准时复制完整的 [[versions]] 和 [versions.hotel_limit]，改 effective_from 和所需数值；旧版本保留。
+
+[[versions]]
+effective_from = 2026-01-01
+expiry_days = 90
+amount_tolerance = 0.01
+large_amount = 5000
+meal_limit_per_person = 200
+transport_limit = 300
+office_limit = 2000
+tier1_cities = ["北京", "上海", "广州", "深圳"]
+
+[versions.hotel_limit]
+tier1 = 600
+other = 400

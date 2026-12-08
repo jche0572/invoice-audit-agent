@@ -5,15 +5,7 @@
 
 import re
 
-from app.policy_rules import (
-    EXPIRY_DAYS,
-    HOTEL_LIMIT,
-    LARGE_AMOUNT,
-    MEAL_LIMIT_PER_PERSON,
-    OFFICE_LIMIT,
-    TIER1_CITIES,
-    TRANSPORT_LIMIT,
-)
+from app.policy_rules import rules_for
 from app.schemas import Category, Claim, Decision, Finding, Invoice
 
 
@@ -54,14 +46,16 @@ def is_non_reimbursable(item: str) -> bool:
 def check_rules(invoice: Invoice, claim: Claim) -> list[Finding]:
     """找出违反日期、费用标准及项目类别规则的问题。"""
     findings: list[Finding] = []
+    # 按提交时执行的制度核对，后续版本不追溯旧报销单。
+    rules = rules_for(claim.submit_date)
     days = (claim.submit_date - invoice.issue_date).days
     # 制度写的是「不得超过 90 天」，所以正好 90 天仍可通过。
-    if days > EXPIRY_DAYS:
+    if days > rules.expiry_days:
         findings.append(
             Finding(
                 policy="P01",
                 decision=Decision.REJECT,
-                message=f"开票至提交相隔 {days} 天，超过 {EXPIRY_DAYS} 天时限",
+                message=f"开票至提交相隔 {days} 天，超过 {rules.expiry_days} 天时限",
             )
         )
 
@@ -69,17 +63,17 @@ def check_rules(invoice: Invoice, claim: Claim) -> list[Finding]:
     # 一张报销单只填一个类别，因此这四条用 if/elif 互斥。
     if claim.category == Category.MEAL and claim.attendees:
         per_person = invoice.total_amount / claim.attendees
-        if per_person > MEAL_LIMIT_PER_PERSON:
+        if per_person > rules.meal_limit_per_person:
             findings.append(
                 Finding(
                     policy="P05",
                     decision=Decision.REJECT,
-                    message=f"人均 {per_person:.2f} 元，超过 {MEAL_LIMIT_PER_PERSON} 元上限",
+                    message=f"人均 {per_person:.2f} 元，超过 {rules.meal_limit_per_person:g} 元上限",
                 )
             )
     elif claim.category == Category.HOTEL and claim.nights:
         per_night = invoice.total_amount / claim.nights
-        limit = HOTEL_LIMIT["tier1" if claim.city in TIER1_CITIES else "other"]
+        limit = rules.hotel_limit.tier1 if claim.city in rules.tier1_cities else rules.hotel_limit.other
         if per_night > limit:
             findings.append(
                 Finding(
@@ -88,21 +82,21 @@ def check_rules(invoice: Invoice, claim: Claim) -> list[Finding]:
                     message=f"{claim.city}每晚 {per_night:.2f} 元，超过 {limit} 元上限",
                 )
             )
-    elif claim.category == Category.TRANSPORT and invoice.total_amount > TRANSPORT_LIMIT:
+    elif claim.category == Category.TRANSPORT and invoice.total_amount > rules.transport_limit:
         # 超标交通费可附行程说明后报销，所以交人工复核而非直接驳回。
         findings.append(
             Finding(
                 policy="P07",
                 decision=Decision.HUMAN_REVIEW,
-                message=f"交通费 {invoice.total_amount:.2f} 元，超过 {TRANSPORT_LIMIT} 元上限，需附行程说明",
+                message=f"交通费 {invoice.total_amount:.2f} 元，超过 {rules.transport_limit:g} 元上限，需附行程说明",
             )
         )
-    elif claim.category == Category.OFFICE and invoice.total_amount > OFFICE_LIMIT:
+    elif claim.category == Category.OFFICE and invoice.total_amount > rules.office_limit:
         findings.append(
             Finding(
                 policy="P08",
                 decision=Decision.REJECT,
-                message=f"办公用品 {invoice.total_amount:.2f} 元，超过 {OFFICE_LIMIT} 元上限",
+                message=f"办公用品 {invoice.total_amount:.2f} 元，超过 {rules.office_limit:g} 元上限",
             )
         )
 
@@ -127,12 +121,12 @@ def check_rules(invoice: Invoice, claim: Claim) -> list[Finding]:
             )
 
     # P11 说的是「单笔报销金额」，因此看报销单金额而非发票金额。
-    if claim.claim_amount > LARGE_AMOUNT:
+    if claim.claim_amount > rules.large_amount:
         findings.append(
             Finding(
                 policy="P11",
                 decision=Decision.HUMAN_REVIEW,
-                message=f"报销金额 {claim.claim_amount:.2f} 元，超过 {LARGE_AMOUNT} 元，需人工复核",
+                message=f"报销金额 {claim.claim_amount:.2f} 元，超过 {rules.large_amount:g} 元，需人工复核",
             )
         )
     return findings

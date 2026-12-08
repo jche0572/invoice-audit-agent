@@ -5,7 +5,7 @@
 
 from decimal import Decimal
 
-from app.policy_rules import AMOUNT_TOLERANCE
+from app.policy_rules import rules_for
 from app.schemas import Claim, Decision, Finding, Invoice
 
 
@@ -19,7 +19,7 @@ def check_amount(invoice: Invoice, claim: Claim) -> list[Finding]:
     pre_tax = Decimal(str(invoice.pre_tax_amount))
     tax = Decimal(str(invoice.tax_amount))
     total = Decimal(str(invoice.total_amount))
-    tolerance = Decimal(str(AMOUNT_TOLERANCE))
+    tolerance = Decimal(str(rules_for(claim.submit_date).amount_tolerance))
     sum_diff = abs(pre_tax + tax - total)
     tax_diff = abs(pre_tax * Decimal(str(invoice.tax_rate)) - tax)
     if sum_diff > tolerance or tax_diff > tolerance:
