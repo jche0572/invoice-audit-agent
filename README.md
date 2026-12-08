@@ -147,11 +147,14 @@ streamlit run ui/app.py
 source .venv-1/bin/activate
 python -m data.generate --n 120 --difficulty mixed --out data/generated_hard
 python -m data.generate --n 120 --difficulty extreme --balanced --out data/generated_extreme
+python -m data.generate --difficulty injection --n 20 --error-rate 0.8 --balanced --out data/generated_injection
 python -m eval.eval_extraction --data-dir data/generated_hard --n 120 --prompt v2 --model gemini-3.5-flash-lite
 python -m eval.eval_audit --data-dir data/generated_hard --n 120 --prompt v2 --model gemini-3.5-flash-lite
 python -m eval.eval_reasons eval/results/audit_模型_时间.json --sample 10
 python -m eval.compare eval/results/audit_模型A_时间.json eval/results/audit_模型B_时间.json --out eval/results/comparison.md
 ```
+
+`injection` 沿用 `easy` 版式，在发票备注中加入误导抽取或核对的文字；标签仍保留真实字段与结论。`data/generated*/` 已在 `.gitignore` 中，生成目录不会提交。可用 `python -m eval.eval_audit --data-dir data/generated_injection --n 20` 在配置真实模型后评测；输出会增加抽取字段与标准答案完全一致的张数。
 
 抽取与审核每完成一张，就追加写入同名 `.jsonl`。中断后把该文件传给相应命令的 `--resume`，已完成的 `claim_id` 会跳过，最终 JSON 汇总仍包括已完成的记录。可用 `--interval` 调整调用间隔。免费额度粗略按抽取 1 次/张、完整审核 2 次/张、理由评分 1 次/张估算；字段校验重试和限流重试可能增加调用量。
 

@@ -57,6 +57,7 @@ def evaluate_audits(
             "judge_source": report.judge_source,
             "review_reason": report.review_reason,
             "extraction_failure": report.extraction.failure,
+            "invoice_matches_label": getattr(report.extraction, "invoice", None) == label.invoice,
             "summary": report.summary,
             "reasons": report.reasons,
             "findings": [finding.model_dump(mode="json") for finding in report.findings],
@@ -125,6 +126,7 @@ def summarize_audits(cases: list[dict[str, Any]], model: str, prompt: str = "v1"
 def print_results(result: dict[str, Any]) -> None:
     """打印准确率、混淆矩阵和期望驳回却通过的漏拦。"""
     print(f"结论准确率：{result['decision_accuracy']:.1%}；条款准确率：{result['policy_accuracy']:.1%}")
+    print(f"抽取字段与标准答案一致：{sum(c.get('invoice_matches_label', False) for c in result['cases'])}/{result['total']}")
     print("混淆矩阵（期望 × 实际）：")
     print("期望\\实际  approve  reject  human_review")
     for expected, counts in result["confusion_matrix"].items():
