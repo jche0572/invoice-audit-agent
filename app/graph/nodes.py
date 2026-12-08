@@ -45,7 +45,7 @@ def check_node(state: AuditState) -> dict[str, object]:
     """运行确定性检查，并给出纯规则基线结论。"""
     invoice = state["extraction"].invoice
     assert invoice is not None
-    findings = run_all_checks(invoice, state["claim"], state["history"])
+    findings = run_all_checks(invoice, state["claim"], state["history"], state["extraction"].raw_text)
     return {"findings": findings, "baseline_decision": suggest_decision(findings)}
 
 
@@ -55,7 +55,7 @@ def check_node(state: AuditState) -> dict[str, object]:
 def template_reasons(findings: list[Finding]) -> list[str]:
     """模型漏写理由时，按代码发现补全，不让模型影响规则结论。"""
     return [f"{finding.policy}：{finding.message}" for finding in findings] or [
-        "已核对 P01–P12 各项规则，未发现违反制度的情况"
+        "已核对 P01–P13 各项规则，未发现违反制度的情况"
     ]
 
 

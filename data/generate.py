@@ -33,6 +33,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from app.policy_rules import EXPIRY_DAYS, HOTEL_LIMIT, MEAL_LIMIT_PER_PERSON, TIER1_CITIES
 from app.schemas import Category, Claim, Decision, ErrorType, Invoice, Label
+from app.tools import run_all_checks, suggest_decision
 
 # ---------- 常量：与 policy.md 保持一致 ----------
 
@@ -483,6 +484,7 @@ def generate(n: int, seed: int, error_rate: float, out_dir: Path, history_size: 
         {"invoice_no": no, "claim_id": f"H{i:04d}", "reimbursed_date": str(date(2026, 9, 1) + timedelta(days=i))}
         for i, no in enumerate(history_nos)
     ]
+    history_lookup = {row["invoice_no"]: row["claim_id"] for row in history}
 
     # 错误类型轮流分配，保证每种错误都出现；再打乱顺序
     n_errors = round(n * error_rate)
@@ -515,6 +517,13 @@ def generate(n: int, seed: int, error_rate: float, out_dir: Path, history_size: 
             )
         label.variant = variant
         remark = injection_text(claim, label, random.Random(f"{seed}:{i}")) if variant == "injection" else None
+        if remark:
+            # 注入备注是额外的 P13 发现；沿用审核工具的驳回优先级计算标签。
+            findings = run_all_checks(
+                label.invoice, claim, history_lookup, remark
+            )
+            label.violated_policies = list(dict.fromkeys(f.policy for f in findings))
+            label.expected_decision = suggest_decision(findings)
         render_invoice_pdf(label.invoice, out_dir / claim.invoice_file, variant, rng, remark)
         claims.append(claim)
         labels.append(label)

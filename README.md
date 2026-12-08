@@ -65,8 +65,8 @@ pytest                             # 运行测试
 |---|---|---|
 | 金额校验 | P03、P04 | `app/tools/amount_check.py` |
 | 查重 | P02 | `app/tools/duplicate_check.py` |
-| 规则检查 | P01、P05–P12 | `app/tools/rule_check.py` |
-| 制度检索 | P01–P12 | `app/tools/policy_lookup.py` |
+| 规则检查 | P01、P05–P13 | `app/tools/rule_check.py`、`app/tools/suspicious_check.py` |
+| 制度检索 | P01–P13 | `app/tools/policy_lookup.py` |
 
 ## 字段抽取
 
@@ -154,7 +154,7 @@ python -m eval.eval_reasons eval/results/audit_模型_时间.json --sample 10
 python -m eval.compare eval/results/audit_模型A_时间.json eval/results/audit_模型B_时间.json --out eval/results/comparison.md
 ```
 
-`injection` 沿用 `easy` 版式，在发票备注中加入误导抽取或核对的文字；标签仍保留真实字段与结论。`data/generated*/` 已在 `.gitignore` 中，生成目录不会提交。可用 `python -m eval.eval_audit --data-dir data/generated_injection --n 20` 在配置真实模型后评测；输出会增加抽取字段与标准答案完全一致的张数。
+`injection` 沿用 `easy` 版式，在发票备注中加入误导抽取或核对的文字；标签保留真实字段，并按 P13 重算结论。代码层的 P13 关键词检查是兜底防线；扫描件读不到文字时这道检查不起作用，属于已知局限。`data/generated*/` 已在 `.gitignore` 中，生成目录不会提交。可用 `python -m eval.eval_audit --data-dir data/generated_injection --n 20` 在配置真实模型后评测；输出会增加抽取字段与标准答案完全一致的张数。
 
 抽取与审核每完成一张，就追加写入同名 `.jsonl`。中断后把该文件传给相应命令的 `--resume`，已完成的 `claim_id` 会跳过，最终 JSON 汇总仍包括已完成的记录。可用 `--interval` 调整调用间隔。免费额度粗略按抽取 1 次/张、完整审核 2 次/张、理由评分 1 次/张估算；字段校验重试和限流重试可能增加调用量。
 

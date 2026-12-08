@@ -211,7 +211,7 @@ def test_empty_reasons_without_findings_are_filled() -> None:
     client = FakeClient(label.invoice)
     client.judge_json = Judgment(summary="通过", reasons=[], escalate=False, escalate_reason=None).model_dump_json()
     report = audit_claim(claim, Path("unused.pdf"), client, history)
-    assert report.reasons == ["已核对 P01–P12 各项规则，未发现违反制度的情况"]
+    assert report.reasons == ["已核对 P01–P13 各项规则，未发现违反制度的情况"]
     assert report.judge_source == "llm"
 
 
