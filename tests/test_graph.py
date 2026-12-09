@@ -11,9 +11,10 @@ from pydantic import BaseModel
 
 from app.graph.audit import audit_claim, build_graph
 from app.graph.nodes import human_review_node
-from app.schemas import Claim, Decision, ErrorType, ExtractionResult, Invoice, Judgment, Label
+from app.llm import TokenUsage
+from app.schemas import AuditReport, Claim, Decision, ErrorType, ExtractionResult, Invoice, Judgment, Label
 from data.generate import build_sample, new_invoice_no
-from eval.eval_audit import evaluate_audits
+from eval.eval_audit import evaluate_audits, print_results, summarize_audits
 from eval.eval_extraction import read_cases
 from eval.rate_limit import RateLimitedClient
 
@@ -86,6 +87,86 @@ def test_clean_sample_approves() -> None:
     assert report.needs_review is False
     assert report.cited_policies == []
     assert client.calls == [Invoice, Judgment]
+
+
+def test_graph_tracks_calls_tokens_and_steps() -> None:
+    """完整图按实际经过的节点汇总每次模型响应。"""
+    claim, label, history = sample()
+
+    class UsageClient(FakeClient):
+        def generate_json(self, prompt, schema, pdf_bytes=None):
+            result = super().generate_json(prompt, schema, pdf_bytes)
+            self.last_usage = TokenUsage(10 if schema is Invoice else 20, 3 if schema is Invoice else 4)
+            return result
+
+    client = UsageClient(label.invoice)
+    report = audit_claim(claim, Path("unused.pdf"), client, history)
+    assert report.stats is not None
+    assert report.stats.llm_calls == len(client.calls) == 2
+    assert (report.stats.input_tokens, report.stats.output_tokens) == (30, 7)
+    assert [step.step for step in report.stats.steps] == ["extract", "check", "judge", "auto_decision", "report"]
+    assert sum(step.seconds for step in report.stats.steps) == report.stats.total_seconds
+
+
+def test_extraction_retry_tracks_both_calls() -> None:
+    """字段校验失败后重试一次，抽取步骤应记两次调用。"""
+    claim, label, history = sample()
+
+    class RetryClient(FakeClient):
+        def generate_json(self, prompt, schema, pdf_bytes=None):
+            if schema is Invoice and Invoice not in self.calls:
+                self.calls.append(schema)
+                self.last_usage = TokenUsage(2, 1)
+                return "bad json"
+            result = super().generate_json(prompt, schema, pdf_bytes)
+            self.last_usage = TokenUsage(2, 1)
+            return result
+
+    client = RetryClient(label.invoice)
+    report = audit_claim(claim, Path("unused.pdf"), client, history)
+    assert report.stats.steps[0].llm_calls == 2
+    assert report.stats.llm_calls == 3
+    assert (report.stats.input_tokens, report.stats.output_tokens) == (6, 3)
+
+
+def test_client_without_usage_records_zero_tokens() -> None:
+    """旧假客户端没有用量字段时仍统计调用次数。"""
+    claim, label, history = sample()
+    report = audit_claim(claim, Path("unused.pdf"), FakeClient(label.invoice), history)
+    assert report.stats.llm_calls == 2
+    assert report.stats.input_tokens == report.stats.output_tokens == 0
+
+
+def test_rate_limit_forwards_usage() -> None:
+    """限速包装器仍让节点读到底层模型的 token 用量。"""
+    claim, label, history = sample()
+
+    class UsageClient(FakeClient):
+        def generate_json(self, prompt, schema, pdf_bytes=None):
+            result = super().generate_json(prompt, schema, pdf_bytes)
+            self.last_usage = TokenUsage(5, 2)
+            return result
+
+    report = audit_claim(claim, Path("unused.pdf"),
+                         RateLimitedClient(UsageClient(label.invoice), interval=0), history)
+    assert (report.stats.input_tokens, report.stats.output_tokens) == (10, 4)
+
+
+def test_mixed_eval_cases_print_stats(capsys: pytest.CaptureFixture[str]) -> None:
+    """旧记录缺统计字段时，只对有数据的记录求平均。"""
+    claim, label, history = sample()
+    case = evaluate_audits([(claim, label)], Path("unused"), history,
+                           RateLimitedClient(FakeClient(label.invoice), interval=0))["cases"][0]
+    old = {key: value for key, value in case.items() if key not in
+           {"seconds", "llm_calls", "input_tokens", "output_tokens", "steps"}}
+    result = summarize_audits([old, case], "fake")
+    print_results(result)
+    output = capsys.readouterr().out
+    assert "P50" in output and "P95" in output
+    assert "extract 平均耗时" in output
+    assert result["avg_llm_calls"] == 2
+    assert AuditReport.model_validate_json(audit_claim(claim, Path("unused.pdf"),
+                                                      FakeClient(label.invoice), history).model_dump_json(exclude={"stats"})).stats is None
 
 
 def test_expired_sample_rejects_with_policy_text() -> None:
@@ -301,3 +382,21 @@ def test_audit_eval_lists_missed_rejections() -> None:
     result = evaluate_audits([(claim, label)], Path("unused"), history, client)
     assert result["missed_rejections"] == [claim.claim_id]
     assert result["confusion_matrix"]["reject"]["approve"] == 1
+
+
+def test_rate_limit_wait_is_not_counted_as_latency() -> None:
+    """限速器的等待不算进节点耗时，否则评测延迟会虚高。"""
+    from app.graph.audit import CountingClient
+    from eval.rate_limit import RateLimitedClient
+
+    class Inner:
+        def generate_json(self, prompt, schema, pdf_bytes=None):
+            return "{}"
+
+    clock = iter([0.0, 1.0, 5.0])
+    limited = RateLimitedClient(Inner(), interval=4.0, sleep=lambda seconds: None, clock=lambda: next(clock))
+    counter = CountingClient(limited)
+    counter.generate_json("a", Judgment)
+    counter.generate_json("b", Judgment)
+    assert limited.last_wait_seconds == 3.0
+    assert counter.wait_seconds == 3.0

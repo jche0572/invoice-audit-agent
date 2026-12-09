@@ -27,7 +27,7 @@ def variant_summary(value: float | dict[str, float | None]) -> str:
 def comparison_table(results: list[dict]) -> str:
     """统一显示两类评测共有的配置和各自可用的指标。"""
     headers = ["模型", "Prompt", "数据目录", "n", "结论准确率", "漏拦率", "条款准确率",
-               "各变体准确率", "模板兜底", "理由均分"]
+               "各变体准确率", "模板兜底", "理由均分", "平均耗时", "平均 token"]
     rows = ["| " + " | ".join(headers) + " |", "| " + " | ".join(["---"] * len(headers)) + " |"]
     for result in results:
         variants = result.get("variant_accuracy") or result.get("variant_field_accuracy") or {}
@@ -37,7 +37,10 @@ def comparison_table(results: list[dict]) -> str:
                   percentage(result.get("decision_accuracy")), percentage(result.get("miss_rate")),
                   percentage(result.get("policy_accuracy")), variant_text,
                   str(result.get("template_fallbacks", "—")),
-                  f"{result['avg_reason_score']:.2f}/5" if result.get("avg_reason_score") is not None else "—"]
+                  f"{result['avg_reason_score']:.2f}/5" if result.get("avg_reason_score") is not None else "—",
+                  f"{result['avg_seconds']:.3f}s" if result.get("avg_seconds") is not None else "—",
+                  f"{result['avg_input_tokens'] + result['avg_output_tokens']:.1f}"
+                  if result.get("avg_input_tokens") is not None and result.get("avg_output_tokens") is not None else "—"]
         rows.append("| " + " | ".join(value.replace("|", "\\|") for value in values) + " |")
     return "\n".join(rows) + "\n"
 

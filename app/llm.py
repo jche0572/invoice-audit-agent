@@ -5,6 +5,8 @@ Protocol 让离线测试使用假客户端；更换模型供应商只需实现�
 """
 
 import os
+from dataclasses import dataclass
+from threading import local
 from typing import Protocol
 
 from dotenv import load_dotenv
@@ -20,6 +22,15 @@ class LLMClient(Protocol):
     def generate_json(self, prompt: str, schema: type[BaseModel], pdf_bytes: bytes | None = None) -> str:
         """生成符合指定模型结构的 JSON 字符串。"""
         ...
+
+
+@dataclass
+class TokenUsage:
+    """一次模型响应的输入、输出和总 token 数。"""
+
+    input_tokens: int = 0
+    output_tokens: int = 0
+    total_tokens: int = 0
 
 
 # ---------- Gemini 客户端 ----------
@@ -39,6 +50,9 @@ class GeminiClient:
 
         # 模型更新换代很快，旧模型可能下线；README 有查询可用模型的命令。
         self.model = model or os.getenv("GEMINI_MODEL") or "gemini-3.5-flash-lite"
+        # 同一客户端可供多张单并发使用，每个线程保留自己的最近一次用量。
+        self._usage = local()
+        self.last_usage = TokenUsage()
         from google import genai
         from google.genai import types
 
@@ -67,4 +81,18 @@ class GeminiClient:
                 response_schema=schema,
             ),
         )
+        usage = getattr(response, "usage_metadata", None)
+        self.last_usage = TokenUsage(
+            input_tokens=getattr(usage, "prompt_token_count", None) or 0,
+            output_tokens=getattr(usage, "candidates_token_count", None) or 0,
+            total_tokens=getattr(usage, "total_token_count", None) or 0,
+        )
         return response.text or ""
+
+    @property
+    def last_usage(self) -> TokenUsage:
+        return getattr(self._usage, "value", TokenUsage())
+
+    @last_usage.setter
+    def last_usage(self, value: TokenUsage) -> None:
+        self._usage.value = value

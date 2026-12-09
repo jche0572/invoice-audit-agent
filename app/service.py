@@ -3,6 +3,7 @@
 输入报销单和 PDF，输出可查询、可恢复的 AuditStatus。
 """
 
+import logging
 import shutil
 import sqlite3
 import threading
@@ -28,7 +29,7 @@ CHECKPOINT_TYPES = [
     ("app.schemas", name)
     for name in [
         "AuditReport", "Category", "Claim", "Decision", "ExtractionResult",
-        "Finding", "Invoice", "Judgment", "ReviewRecord",
+        "Finding", "Invoice", "Judgment", "ReviewRecord", "RunStats", "StepTrace",
     ]
 ]
 
@@ -66,6 +67,16 @@ class AuditService:
         history.update({row["invoice_no"]: row["claim_id"] for row in rows})
         return history
 
+    def _log_stats(self, report: AuditReport) -> None:
+        """完成审核后只在服务器日志记录运维用量。"""
+        if report.stats is not None:
+            stats = report.stats
+            logging.getLogger(__name__).info(
+                "审核完成 claim_id=%s seconds=%.3f llm_calls=%s total_tokens=%s",
+                report.claim_id, stats.total_seconds, stats.llm_calls,
+                stats.input_tokens + stats.output_tokens,
+            )
+
     def _status(self, row: sqlite3.Row) -> AuditStatus:
         config = {"configurable": {"thread_id": row["audit_id"]}}
         snapshot = self.graph.get_state(config)
@@ -98,6 +109,8 @@ class AuditService:
                 (audit_id, claim.claim_id, claim.invoice_no, "pending_review" if pending else "done", decision, now, now, claim.employee),
             )
             self.conn.commit()
+            if not pending:
+                self._log_stats(result["report"])
             return self._status(self.conn.execute("SELECT * FROM audits WHERE audit_id = ?", (audit_id,)).fetchone())
 
     def get(self, audit_id: str) -> AuditStatus:
@@ -152,4 +165,5 @@ class AuditService:
                 (report.decision.value, datetime.now(timezone.utc).isoformat(), audit_id),
             )
             self.conn.commit()
+            self._log_stats(report)
             return self._status(self.conn.execute("SELECT * FROM audits WHERE audit_id = ?", (audit_id,)).fetchone())

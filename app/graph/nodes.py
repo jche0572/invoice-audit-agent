@@ -6,6 +6,7 @@
 import json
 import logging
 from datetime import datetime, timezone
+from time import perf_counter
 from typing import Literal
 
 from langgraph.types import interrupt
@@ -13,7 +14,7 @@ from langgraph.types import interrupt
 from app.extraction.extract import extract_invoice
 from app.graph.state import AuditState
 from app.llm import LLMClient
-from app.schemas import AuditReport, Decision, Finding, Judgment, ReviewInput, ReviewRecord
+from app.schemas import AuditReport, Decision, Finding, Judgment, ReviewInput, ReviewRecord, RunStats, StepTrace
 from app.tools import run_all_checks, suggest_decision
 from app.tools.policy_lookup import get_policy
 
@@ -186,4 +187,16 @@ def build_report(state: AuditState, decision: Decision) -> AuditReport:
 
 def report_node(state: AuditState) -> dict[str, object]:
     """从代码发现生成制度引用并组装最终报告。"""
-    return {"report": build_report(state, state["decision"])}
+    started = perf_counter()
+    report = build_report(state, state["decision"])
+    step = StepTrace(step="report", seconds=perf_counter() - started,
+                     llm_calls=0, input_tokens=0, output_tokens=0)
+    steps = [*state.get("trace", []), step]
+    report.stats = RunStats(
+        total_seconds=sum(item.seconds for item in steps),
+        llm_calls=sum(item.llm_calls for item in steps),
+        input_tokens=sum(item.input_tokens for item in steps),
+        output_tokens=sum(item.output_tokens for item in steps),
+        steps=steps,
+    )
+    return {"report": report, "trace": [step]}

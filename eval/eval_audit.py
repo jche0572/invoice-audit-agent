@@ -7,6 +7,7 @@ import argparse
 import json
 from datetime import datetime
 from pathlib import Path
+from statistics import mean
 from typing import Any
 
 from app.graph.audit import build_graph
@@ -65,6 +66,14 @@ def evaluate_audits(
             "policy_texts": report.policy_texts,
             "escalated": report.baseline_decision == Decision.APPROVE and report.decision == Decision.HUMAN_REVIEW,
         }
+        if getattr(report, "stats", None) is not None:
+            case.update(
+                seconds=report.stats.total_seconds,
+                llm_calls=report.stats.llm_calls,
+                input_tokens=report.stats.input_tokens,
+                output_tokens=report.stats.output_tokens,
+                steps=[step.model_dump() for step in report.stats.steps],
+            )
         cases.append(case)
         append_case(case_path, case)
         mark = "✓" if case["expected_decision"] == case["actual_decision"] and set(case["expected_policies"]) == set(case["actual_policies"]) else "✗"
@@ -101,11 +110,36 @@ def summarize_audits(cases: list[dict[str, Any]], model: str, prompt: str = "v1"
         per_decision[name] = {"precision": true_positive / predicted if predicted else None,
                               "recall": true_positive / expected if expected else None}
     expected_reject = sum(matrix["reject"].values())
+    seconds = sorted(case["seconds"] for case in cases if case.get("seconds") is not None)
+
+    def percentile(values: list[float], portion: float) -> float | None:
+        if not values:
+            return None
+        position = (len(values) - 1) * portion
+        lower = int(position)
+        return values[lower] + (values[min(lower + 1, len(values) - 1)] - values[lower]) * (position - lower)
+
+    step_seconds: dict[str, list[float]] = {}
+    for case in cases:
+        for step in case.get("steps", []):
+            step_seconds.setdefault(step["step"], []).append(step["seconds"])
+    averages = {
+        field: mean(case[field] for case in cases if case.get(field) is not None)
+        if any(case.get(field) is not None for case in cases) else None
+        for field in ("llm_calls", "input_tokens", "output_tokens")
+    }
     return {
         "model": model,
         "prompt": prompt,
         "data_dir": str(data_dir) if data_dir else None,
         "total": total,
+        "avg_seconds": mean(seconds) if seconds else None,
+        "p50_seconds": percentile(seconds, 0.50),
+        "p95_seconds": percentile(seconds, 0.95),
+        "avg_llm_calls": averages["llm_calls"],
+        "avg_input_tokens": averages["input_tokens"],
+        "avg_output_tokens": averages["output_tokens"],
+        "avg_step_seconds": {name: mean(times) for name, times in step_seconds.items()},
         "decision_accuracy": sum(c["expected_decision"] == c["actual_decision"] for c in cases) / total if total else None,
         "policy_accuracy": sum(set(c["expected_policies"]) == set(c["actual_policies"]) for c in cases) / total if total else None,
         "confusion_matrix": matrix,
@@ -132,6 +166,12 @@ def print_results(result: dict[str, Any]) -> None:
     for expected, counts in result["confusion_matrix"].items():
         print(f"{expected:<13} {counts['approve']:<8} {counts['reject']:<7} {counts['human_review']}")
     print(f"LLM 升级：{result['llm_escalations']} 次；模板兜底：{result['template_fallbacks']} 次")
+    if result.get("avg_seconds") is not None:
+        print(f"平均每张耗时：{result['avg_seconds']:.3f}s；P50：{result['p50_seconds']:.3f}s；P95：{result['p95_seconds']:.3f}s")
+    if result.get("avg_llm_calls") is not None:
+        print(f"平均模型调用：{result['avg_llm_calls']:.2f} 次；平均 token：输入 {result['avg_input_tokens']:.1f} / 输出 {result['avg_output_tokens']:.1f}")
+    for name, seconds in result.get("avg_step_seconds", {}).items():
+        print(f"  {name} 平均耗时 {seconds:.3f}s")
     print("漏拦（期望驳回却通过）：" + ("、".join(result["missed_rejections"]) or "无"))
     if result["miss_rate"] is not None:
         print(f"漏拦率：{result['miss_rate']:.1%}")

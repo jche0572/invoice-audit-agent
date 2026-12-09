@@ -230,6 +230,25 @@ def test_gemini_client_timeout_and_retry(monkeypatch: pytest.MonkeyPatch) -> Non
     assert options[0]["http_options"].retry_options.attempts == 2
 
 
+def test_gemini_usage_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
+    """SDK 的空用量字段按零记录，完整响应保留总 token。"""
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr("app.llm.load_dotenv", lambda: False)
+    client = GeminiClient()
+    responses = iter([
+        SimpleNamespace(text="{}", usage_metadata=SimpleNamespace(
+            prompt_token_count=12, candidates_token_count=None, total_token_count=15)),
+        SimpleNamespace(text="{}", usage_metadata=None),
+    ])
+    client._client = SimpleNamespace(models=SimpleNamespace(generate_content=lambda **kwargs: next(responses)))
+    client.generate_json("test", Invoice)
+    assert (client.last_usage.input_tokens, client.last_usage.output_tokens, client.last_usage.total_tokens) == (12, 0, 15)
+    client.generate_json("test", Invoice)
+    assert (client.last_usage.input_tokens, client.last_usage.output_tokens, client.last_usage.total_tokens) == (0, 0, 0)
+
+
 def test_eval_zero_invoices(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     """--n 0 时评测应给出提示，不能做零除法或调用模型。"""
     monkeypatch.setattr(sys, "argv", ["eval_extraction", "--n", "0"])

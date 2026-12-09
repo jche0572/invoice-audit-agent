@@ -4,9 +4,10 @@
 """
 
 from pathlib import Path
-from typing import NotRequired, TypedDict
+from operator import add
+from typing import Annotated, NotRequired, TypedDict
 
-from app.schemas import AuditReport, Claim, Decision, ExtractionResult, Finding, Judgment, ReviewRecord
+from app.schemas import AuditReport, Claim, Decision, ExtractionResult, Finding, Judgment, ReviewRecord, StepTrace
 
 
 # ---------- 图状态 ----------
@@ -28,3 +29,4 @@ class AuditState(TypedDict):
     review_reason: NotRequired[str | None]
     review: NotRequired[ReviewRecord]
     report: NotRequired[AuditReport]
+    trace: Annotated[list[StepTrace], add]

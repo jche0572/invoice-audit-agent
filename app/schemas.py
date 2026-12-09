@@ -130,6 +130,26 @@ class ReviewRecord(BaseModel):
     original_decision: Decision
 
 
+class StepTrace(BaseModel):
+    """一个图节点的耗时和模型用量。"""
+
+    step: str
+    seconds: float
+    llm_calls: int
+    input_tokens: int
+    output_tokens: int
+
+
+class RunStats(BaseModel):
+    """一张报销单经过的节点统计。"""
+
+    total_seconds: float
+    llm_calls: int
+    input_tokens: int
+    output_tokens: int
+    steps: list[StepTrace]
+
+
 class AuditReport(BaseModel):
     """整张报销单的最终报告，制度引用和结论由代码控制。"""
 
@@ -146,6 +166,7 @@ class AuditReport(BaseModel):
     judge_source: Literal["llm", "template"] = Field(description="理由来自模型还是模板")
     extraction: ExtractionResult = Field(description="发票字段抽取结果")
     review: ReviewRecord | None = None
+    stats: RunStats | None = None
 
 
 class AuditStatus(BaseModel):

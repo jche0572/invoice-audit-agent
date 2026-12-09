@@ -51,6 +51,11 @@ def test_pause_and_resume(tmp_path: Path, decision: Decision) -> None:
     assert done.report.review.comment == "已核对"
     assert done.report.review.original_decision == Decision.HUMAN_REVIEW
     assert done.report.review.reviewed_at is not None
+    assert done.report.stats is not None
+    assert done.report.stats.llm_calls == 2
+    assert [step.step for step in done.report.stats.steps] == [
+        "extract", "check", "judge", "human_review", "report",
+    ]
     with pytest.raises(ValueError):
         audit.review(pending.audit_id, ReviewInput(decision=decision, reviewer="张三", comment="再次提交"))
 

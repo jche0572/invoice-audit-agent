@@ -50,10 +50,18 @@ class RateLimitedClient:
         self.last_started: float | None = None
         self.on_retry: Callable[[int], None] | None = None
         self.quota_exhausted = False
+        # 最近一次调用里限速等待的秒数；计时时扣掉，免得把限速算成模型延迟。
+        self.last_wait_seconds = 0.0
+
+    @property
+    def last_usage(self):
+        """让图节点读取底层客户端最近一次响应的用量。"""
+        return getattr(self.client, "last_usage", None)
 
     def generate_json(self, prompt: str, schema: type[BaseModel], pdf_bytes: bytes | None = None) -> str:
         """限速调用模型，429 时等待后重试。"""
         retry = 0
+        self.last_wait_seconds = 0.0
         while True:
             now = self.clock()
             if self.last_started is not None:
@@ -61,6 +69,7 @@ class RateLimitedClient:
                 remaining = self.interval - (now - self.last_started)
                 if remaining > 0:
                     self.sleep(remaining)
+                    self.last_wait_seconds += remaining
                     now = self.clock()
             self.last_started = now
             try:
@@ -75,3 +84,4 @@ class RateLimitedClient:
                 if self.on_retry is not None:
                     self.on_retry(retry)
                 self.sleep(RATE_LIMIT_WAIT_SECONDS)
+                self.last_wait_seconds += RATE_LIMIT_WAIT_SECONDS
