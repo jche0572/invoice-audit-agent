@@ -10,8 +10,9 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
+from app.assistant import AssistantAnswer, ask_assistant
 from app.llm import GeminiClient
 from app.schemas import AuditStatus, Claim, ReviewInput
 from app.service import AuditService
@@ -32,6 +33,9 @@ def create_app(service: AuditService | None = None) -> FastAPI:
     app = FastAPI(title="财务单据核对 Agent")
     current_service = service
     service_lock = threading.Lock()
+
+    class AssistantQuestion(BaseModel):
+        question: str
 
     def get_service() -> AuditService:
         nonlocal current_service
@@ -95,6 +99,16 @@ def create_app(service: AuditService | None = None) -> FastAPI:
             raise HTTPException(404, "审核记录不存在") from exc
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
+
+    @app.post("/audits/{audit_id}/assistant", response_model=AssistantAnswer)
+    def assistant(
+        audit_id: str, body: AssistantQuestion, audit_service: AuditService = Depends(get_service)
+    ) -> AssistantAnswer:
+        try:
+            audit = audit_service.get(audit_id)
+        except KeyError as exc:
+            raise HTTPException(404, "审核记录不存在") from exc
+        return ask_assistant(audit_service, audit, body.question)
 
     return app
 

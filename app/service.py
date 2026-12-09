@@ -42,6 +42,7 @@ class AuditService:
     """用同一 SQLite 文件保存审核索引和 LangGraph 检查点。"""
 
     def __init__(self, client: LLMClient, db_path: Path, history_path: Path) -> None:
+        self.client = client
         self.db_path = Path(db_path)
         self.history_path = Path(history_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -139,6 +140,37 @@ class AuditService:
             where = f" WHERE {' AND '.join(filters)}" if filters else ""
             rows = self.conn.execute(f"SELECT * FROM audits{where} ORDER BY created_at DESC", params).fetchall()
             return [self._status(row) for row in rows]
+
+    def employee_audits(self, employee: str, exclude_id: str) -> list[tuple[AuditStatus, Claim]]:
+        """从索引筛员工，再从检查点读取每张单的类别和金额。"""
+        with self.lock:
+            rows = self.conn.execute(
+                "SELECT * FROM audits WHERE employee = ? AND audit_id != ? ORDER BY created_at DESC",
+                (employee, exclude_id),
+            ).fetchall()
+            audits = []
+            for row in rows:
+                snapshot = self.graph.get_state({"configurable": {"thread_id": row["audit_id"]}})
+                audits.append((self._status(row), Claim.model_validate(snapshot.values["claim"])))
+            return audits
+
+    def similar_reviews(self, policy_id: str, exclude_id: str) -> list[AuditStatus]:
+        """只取已人工复核、且原始发现含指定条款的最近五张单。"""
+        with self.lock:
+            rows = self.conn.execute(
+                "SELECT * FROM audits WHERE status = 'done' AND audit_id != ? ORDER BY updated_at DESC",
+                (exclude_id,),
+            ).fetchall()
+            matches = []
+            for row in rows:
+                audit = self._status(row)
+                if audit.report.review is not None and any(
+                    finding.policy == policy_id for finding in audit.report.findings
+                ):
+                    matches.append(audit)
+                    if len(matches) == 5:
+                        break
+            return matches
 
     def review(self, audit_id: str, review: ReviewInput) -> AuditStatus:
         """只有待复核单据可以用人工决定恢复。"""

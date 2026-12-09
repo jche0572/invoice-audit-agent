@@ -23,19 +23,21 @@ STATUSES = {"pending_review": "待复核", "done": "已完成"}
 # 与 data/generate.py 的 EMPLOYEES 一致。streamlit 只把 ui/ 放进导入路径，不能直接 import data。
 EMPLOYEES = ["张伟", "李娜", "王强", "刘洋", "陈静", "杨帆", "赵磊", "黄敏", "周杰", "吴婷"]
 REVIEWERS = ["王芳", "孙丽"]
+# 复核助手的工具名在界面上显示为中文。
+TOOL_LABELS = {"get_report": "查本单报告", "employee_history": "查员工历史", "similar_reviews": "查同类复核案例", "get_policy": "查制度原文"}
 
 
-def request(method: str, path: str, **kwargs) -> dict | list | None:
+def request(method: str, path: str, error_message: str | None = None, **kwargs) -> dict | list | None:
     """统一显示接口错误，避免页面因服务未启动而中断。"""
     try:
         response = requests.request(method, f"{API_URL}{path}", timeout=90, **kwargs)
         if not response.ok:
             detail = response.json().get("detail")
-            st.error(detail if isinstance(detail, str) else "接口请求失败，请检查输入后重试。")
+            st.error(error_message or (detail if isinstance(detail, str) else "接口请求失败，请检查输入后重试。"))
             return None
         return response.json()
     except (requests.RequestException, ValueError):
-        st.error("接口请求失败，请确认服务已启动并重试。")
+        st.error(error_message or "接口请求失败，请确认服务已启动并重试。")
         return None
 
 
@@ -143,6 +145,29 @@ def review_tab(reviewer: str) -> None:
         # 标题带上提交人，复核员一眼能看出是谁的单子。
         with st.expander(f"{audit['claim_id']} · 提交人：{audit.get('employee') or '未知'}", expanded=True):
             show_report(audit["pending"])
+            with st.form(f"assistant_{audit['audit_id']}"):
+                question = st.text_input(
+                    "问复核助手",
+                    placeholder="例如：这个员工以前有没有类似的单？同类情况以前是怎么处理的？",
+                )
+                asked = st.form_submit_button("提问")
+            if asked and question.strip():
+                answer = request(
+                    "POST", f"/audits/{audit['audit_id']}/assistant",
+                    json={"question": question.strip()},
+                    error_message="复核助手暂时不可用，请稍后再试",
+                )
+                if answer:
+                    st.session_state[f"assistant_{audit['audit_id']}"] = answer
+            answer = st.session_state.get(f"assistant_{audit['audit_id']}")
+            if answer:
+                st.write(answer["answer"])
+                with st.expander("助手查了什么"):
+                    for step in answer["steps"]:
+                        args = "、".join(str(value) for value in step["args"].values() if value)
+                        st.markdown(f"**{TOOL_LABELS.get(step['tool'], step['tool'])}**" + (f"（{args}）" if args else ""))
+                        st.write(step["result"])
+                st.caption("助手只提供参考，结论由复核员决定。")
             with st.form(f"review_{audit['audit_id']}"):
                 st.write(f"复核人：{reviewer}")
                 decision = st.radio("人工决定", ["通过", "驳回"], horizontal=True)
