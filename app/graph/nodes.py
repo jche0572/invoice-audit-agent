@@ -11,6 +11,7 @@ from typing import Literal
 
 from langgraph.types import interrupt
 
+from app.extraction.cache import ExtractionCache
 from app.extraction.extract import extract_invoice
 from app.graph.state import AuditState
 from app.llm import LLMClient
@@ -32,9 +33,10 @@ AI 偶尔会答错，因此不能让模型的文字放过不合规的报销单�
 # ---------- 抽取和检查 ----------
 
 
-def extract_node(state: AuditState, client: LLMClient, prompt_version: str = "v1") -> dict[str, object]:
+def extract_node(state: AuditState, client: LLMClient, prompt_version: str = "v1",
+                 cache: ExtractionCache | None = None) -> dict[str, object]:
     """从 PDF 抽取发票字段，并记录抽取结果。"""
-    return {"extraction": extract_invoice(state["pdf_path"], client, prompt_version)}
+    return {"extraction": extract_invoice(state["pdf_path"], client, prompt_version, cache)}
 
 
 def route_after_extract(state: AuditState) -> Literal["check", "human_review"]:

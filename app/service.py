@@ -15,6 +15,7 @@ from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
+from app.extraction.cache import ExtractionCache
 from app.graph.audit import build_graph
 from app.llm import LLMClient
 from app.schemas import AuditReport, AuditStatus, Claim, Decision, ReviewInput
@@ -56,7 +57,10 @@ class AuditService:
         if "employee" not in {row["name"] for row in self.conn.execute("PRAGMA table_info(audits)")}:
             self.conn.execute("ALTER TABLE audits ADD COLUMN employee TEXT")
         self.conn.commit()
-        self.graph = build_graph(client, SqliteSaver(self.conn, serde=JsonPlusSerializer(allowed_msgpack_modules=CHECKPOINT_TYPES)), pause_for_review=True)
+        self.graph = build_graph(
+            client, SqliteSaver(self.conn, serde=JsonPlusSerializer(allowed_msgpack_modules=CHECKPOINT_TYPES)),
+            pause_for_review=True, cache=ExtractionCache(self.db_path.parent / "extraction_cache.db"),
+        )
 
     def _history(self) -> dict[str, str]:
         """历史报销和本服务已通过的发票都参加 P02 查重。"""

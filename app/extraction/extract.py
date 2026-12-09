@@ -3,10 +3,12 @@
 输入 PDF 路径和 LLMClient，返回 ExtractionResult；字段校验失败只重试一次。
 """
 
+from hashlib import sha256
 from pathlib import Path
 
 from pydantic import ValidationError
 
+from app.extraction.cache import ExtractionCache
 from app.extraction.pdf_text import read_pdf_text
 from app.llm import LLMClient
 from app.schemas import ExtractionResult, Invoice
@@ -34,8 +36,21 @@ EXTRACTION_PROMPT = PROMPTS["v1"]
 # ---------- 字段抽取 ----------
 
 
-def extract_invoice(pdf_path: Path, client: LLMClient, prompt_version: str = "v1") -> ExtractionResult:
+def extract_invoice(pdf_path: Path, client: LLMClient, prompt_version: str = "v1",
+                    cache: ExtractionCache | None = None) -> ExtractionResult:
     """从发票 PDF 提取并校验字段，失败时返回原因而不抛校验异常。"""
+    if cache is not None and not pdf_path.exists():
+        cache = None
+    if cache is not None:
+        key = (
+            sha256(pdf_path.read_bytes()).hexdigest(),
+            getattr(client, "model", "unknown"),
+            prompt_version,
+            sha256(PROMPTS[prompt_version].encode("utf-8")).hexdigest(),
+        )
+        hit = cache.get(*key)
+        if hit is not None:
+            return hit.model_copy(update={"cached": True})
     raw_text = read_pdf_text(pdf_path)
     source = "text" if raw_text else "pdf"
     pdf_bytes = None if raw_text else pdf_path.read_bytes()
@@ -63,7 +78,7 @@ def extract_invoice(pdf_path: Path, client: LLMClient, prompt_version: str = "v1
             )
         try:
             invoice = Invoice.model_validate_json(response)
-            return ExtractionResult(
+            result = ExtractionResult(
                 invoice=invoice,
                 source=source,
                 raw_text=raw_text,
@@ -72,6 +87,9 @@ def extract_invoice(pdf_path: Path, client: LLMClient, prompt_version: str = "v1
                 failure=None,
                 status_code=None,
             )
+            if cache is not None:
+                cache.put(*key, result)
+            return result
         except ValidationError as exc:
             error = str(exc)
             # 只反馈字段校验错误；模型不能据此计算或修正发票原有金额。

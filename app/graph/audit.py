@@ -13,6 +13,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
+from app.extraction.cache import ExtractionCache
 from app.graph.nodes import (
     auto_decision_node,
     check_node,
@@ -33,6 +34,7 @@ class CountingClient:
 
     def __init__(self, client: LLMClient) -> None:
         self.client = client
+        self.model = getattr(client, "model", "unknown")
         self.calls = 0
         self.input_tokens = 0
         self.output_tokens = 0
@@ -73,13 +75,14 @@ def traced_node(name: str, node, client: LLMClient | None = None):
 def build_graph(
     client: LLMClient, checkpointer: BaseCheckpointSaver | None = None, pause_for_review: bool = False,
     prompt_version: str = "v1",
+    cache: ExtractionCache | None = None,
 ) -> CompiledStateGraph:
     """构建抽取、检查、说明、路由和报告的可执行图。"""
     if pause_for_review and checkpointer is None:
         raise ValueError("人工复核暂停需要 checkpointer")
     graph = StateGraph(AuditState)
     # client 固定到需要它的节点；每张报销单的历史记录仍通过 state 传入。
-    graph.add_node("extract", traced_node("extract", partial(extract_node, prompt_version=prompt_version), client))
+    graph.add_node("extract", traced_node("extract", partial(extract_node, prompt_version=prompt_version, cache=cache), client))
     graph.add_node("check", traced_node("check", check_node))
     graph.add_node("judge", traced_node("judge", judge_node, client))
     graph.add_node("auto_decision", traced_node("auto_decision", auto_decision_node))

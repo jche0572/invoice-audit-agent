@@ -141,6 +141,8 @@ streamlit run ui/app.py
 
 `data/runtime/` 保存本地运行时数据库和上传 PDF，已加入忽略列表。
 
+服务将成功的发票字段抽取缓存在 `data/runtime/extraction_cache.db`。缓存键包含 PDF 内容的 SHA-256、模型名、提示词版本和抽取提示词的 SHA-256；同一 PDF 再次提交时复用字段与原文，但金额、查重、制度规则、P12、P13 等检查每次都会重新运行。评测默认关闭缓存，需要时可用 `eval.eval_audit --cache PATH` 启用。
+
 ## 阶段 6：评测
 
 生成 120 张混合难度发票。`easy` 保留原版式；`hard` 随机生成格式扰动或图片扫描件；`mixed` 混合三种变体。标准答案中的 `variant` 标记版式。

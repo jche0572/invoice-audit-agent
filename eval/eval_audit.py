@@ -10,6 +10,7 @@ from pathlib import Path
 from statistics import mean
 from typing import Any
 
+from app.extraction.cache import ExtractionCache
 from app.graph.audit import build_graph
 from app.llm import GeminiClient
 from app.schemas import AuditReport, Claim, Decision, Label
@@ -29,10 +30,12 @@ def evaluate_audits(
     prompt_version: str = "v1",
     case_path: Path | None = None,
     prior_cases: list[dict[str, Any]] | None = None,
+    cache: ExtractionCache | None = None,
 ) -> dict[str, Any] | None:
     """运行完整图并记录结论、条款、升级和漏拦情况。"""
     print(f"使用模型 {client.model}，共 {len(pairs)} 张发票", flush=True)
-    graph = build_graph(client, prompt_version=prompt_version)
+    graph = (build_graph(client, prompt_version=prompt_version, cache=cache) if cache is not None
+             else build_graph(client, prompt_version=prompt_version))
     cases = list(prior_cases or [])
     done = {case["claim_id"] for case in cases}
     for index, (claim, label) in enumerate(pairs, start=1):
@@ -58,6 +61,7 @@ def evaluate_audits(
             "judge_source": report.judge_source,
             "review_reason": report.review_reason,
             "extraction_failure": report.extraction.failure,
+            "extraction_cached": getattr(report.extraction, "cached", False),
             "invoice_matches_label": getattr(report.extraction, "invoice", None) == label.invoice,
             "summary": report.summary,
             "reasons": report.reasons,
@@ -79,7 +83,10 @@ def evaluate_audits(
         mark = "✓" if case["expected_decision"] == case["actual_decision"] and set(case["expected_policies"]) == set(case["actual_policies"]) else "✗"
         print(f"[{index}/{len(pairs)}] {claim.claim_id} {report.decision.value} {mark} "
               f"{','.join(report.cited_policies) or '-'}", flush=True)
-    return summarize_audits(cases, client.model, prompt_version, data_dir)
+    result = summarize_audits(cases, client.model, prompt_version, data_dir)
+    if cache is not None:
+        result["cache_hits"] = sum(case.get("extraction_cached", False) for case in cases)
+    return result
 
 
 def summarize_audits(cases: list[dict[str, Any]], model: str, prompt: str = "v1",
@@ -161,6 +168,8 @@ def print_results(result: dict[str, Any]) -> None:
     """打印准确率、混淆矩阵和期望驳回却通过的漏拦。"""
     print(f"结论准确率：{result['decision_accuracy']:.1%}；条款准确率：{result['policy_accuracy']:.1%}")
     print(f"抽取字段与标准答案一致：{sum(c.get('invoice_matches_label', False) for c in result['cases'])}/{result['total']}")
+    if "cache_hits" in result:
+        print(f"抽取缓存命中：{result['cache_hits']}/{result['total']}")
     print("混淆矩阵（期望 × 实际）：")
     print("期望\\实际  approve  reject  human_review")
     for expected, counts in result["confusion_matrix"].items():
@@ -205,6 +214,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--data-dir", type=Path, default=Path(__file__).resolve().parents[1] / "data" / "generated")
     parser.add_argument("--prompt", choices=["v1", "v2"], default="v1")
     parser.add_argument("--resume", type=Path, help="已有逐张 JSONL 结果")
+    parser.add_argument("--cache", type=Path, help="启用抽取缓存并指定 SQLite 文件")
     args = parser.parse_args(argv)
     if args.n == 0:
         print("没有可评测的发票")
@@ -223,7 +233,8 @@ def main(argv: list[str] | None = None) -> int:
     # 包在客户端外层，抽取和判断两次调用共用间隔；单张审核无需限速。
     client = RateLimitedClient(gemini, interval=args.interval)
     case_path = args.resume or Path(__file__).resolve().parent / "results" / f"audit_{client.model.replace('/', '-')}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.jsonl"
-    result = evaluate_audits(pairs, data_dir, history, client, args.prompt, case_path, read_cases(args.resume))
+    cache = ExtractionCache(args.cache) if args.cache else None
+    result = evaluate_audits(pairs, data_dir, history, client, args.prompt, case_path, read_cases(args.resume), cache)
     if result is None:
         return 1
     result["case_file"] = str(case_path)

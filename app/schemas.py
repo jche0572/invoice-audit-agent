@@ -92,6 +92,7 @@ class ExtractionResult(BaseModel):
     attempts: int = Field(description="调用模型的次数")
     failure: Literal["call", "validation"] | None = Field(default=None, description="失败类型：模型调用或字段校验；成功时为空")
     status_code: int | None = Field(default=None, description="模型调用失败时的 HTTP 状态码；没有则为空")
+    cached: bool = False
 
 
 class Judgment(BaseModel):
