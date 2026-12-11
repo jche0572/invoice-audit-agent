@@ -1,0 +1,23 @@
+# English edition (APP_LANG=en): amounts in Australian dollars.
+# P01 expiry_days: days allowed between invoice date and submission.
+# P03/P04 amount_tolerance: rounding tolerance for claim and invoice amounts (AUD).
+# P05 meal_limit_per_person: meal limit per attendee (AUD).
+# P06 tier1_cities, hotel_limit.tier1/other: major cities and nightly accommodation limits (AUD).
+# P07 transport_limit: limit per taxi / rideshare invoice (AUD).
+# P08 office_limit: limit per office supplies invoice (AUD).
+# P11 large_amount: claims above this go to human review (AUD).
+# To change limits, copy a full [[versions]] block with a new effective_from; keep old versions.
+
+[[versions]]
+effective_from = 2026-01-01
+expiry_days = 90
+amount_tolerance = 0.01
+large_amount = 3000
+meal_limit_per_person = 80
+transport_limit = 120
+office_limit = 1000
+tier1_cities = ["Sydney", "Melbourne", "Brisbane", "Perth"]
+
+[versions.hotel_limit]
+tier1 = 280
+other = 200

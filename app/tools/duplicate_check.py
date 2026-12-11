@@ -6,6 +6,7 @@
 import json
 from pathlib import Path
 
+from app.i18n import t
 from app.schemas import Decision, Finding, Invoice
 
 
@@ -29,6 +30,9 @@ def check_duplicate(invoice: Invoice, history: dict[str, str]) -> list[Finding]:
         Finding(
             policy="P02",
             decision=Decision.REJECT,
-            message=f"发票 {invoice.invoice_no} 已由报销单 {history[invoice.invoice_no]} 报销",
+            message=t(
+                f"发票 {invoice.invoice_no} 已由报销单 {history[invoice.invoice_no]} 报销",
+                f"Invoice {invoice.invoice_no} was already reimbursed on claim {history[invoice.invoice_no]}",
+            ),
         )
     ]

@@ -5,6 +5,7 @@
 
 import re
 
+from app.i18n import category_label, money, money_limit, t
 from app.policy_rules import rules_for
 from app.schemas import Category, Claim, Decision, Finding, Invoice
 
@@ -22,21 +23,25 @@ def tax_category(item: str) -> str | None:
 def item_category(item: str) -> Category | None:
     """根据税收分类判断发票项目的报销类别。"""
     category = tax_category(item)
-    if category == "餐饮服务":
+    # 英文版发票同样用 *分类*项目 的写法，例如 "*Catering services*Meals"。
+    if category in ("餐饮服务", "Catering services"):
         return Category.MEAL
-    if category == "住宿服务":
+    if category in ("住宿服务", "Accommodation services"):
         return Category.HOTEL
-    if category == "运输服务":
+    if category in ("运输服务", "Transport services"):
         return Category.TRANSPORT
-    if category in ("文具", "计算机外部设备"):
+    if category in ("文具", "计算机外部设备", "Stationery", "Computer peripherals"):
         return Category.OFFICE
     return None
 
 
 def is_non_reimbursable(item: str) -> bool:
     """判断发票项目是否属于制度规定的不予报销项目。"""
-    return tax_category(item) in ("烟草制品", "酒", "预付卡销售") or any(
-        word in item for word in ("购物卡", "礼品卡", "预付卡")
+    return tax_category(item) in (
+        "烟草制品", "酒", "预付卡销售", "Tobacco products", "Alcohol", "Prepaid cards",
+    ) or any(
+        word in item.lower()
+        for word in ("购物卡", "礼品卡", "预付卡", "shopping card", "gift card", "prepaid card")
     )
 
 
@@ -55,7 +60,10 @@ def check_rules(invoice: Invoice, claim: Claim) -> list[Finding]:
             Finding(
                 policy="P01",
                 decision=Decision.REJECT,
-                message=f"开票至提交相隔 {days} 天，超过 {rules.expiry_days} 天时限",
+                message=t(
+                    f"开票至提交相隔 {days} 天，超过 {rules.expiry_days} 天时限",
+                    f"Submitted {days} days after the invoice date, beyond the {rules.expiry_days}-day limit",
+                ),
             )
         )
 
@@ -68,7 +76,10 @@ def check_rules(invoice: Invoice, claim: Claim) -> list[Finding]:
                 Finding(
                     policy="P05",
                     decision=Decision.REJECT,
-                    message=f"人均 {per_person:.2f} 元，超过 {rules.meal_limit_per_person:g} 元上限",
+                    message=t(
+                        f"人均 {per_person:.2f} 元，超过 {rules.meal_limit_per_person:g} 元上限",
+                        f"{money(per_person)} per person, above the {money_limit(rules.meal_limit_per_person)} limit",
+                    ),
                 )
             )
     elif claim.category == Category.HOTEL and claim.nights:
@@ -79,7 +90,10 @@ def check_rules(invoice: Invoice, claim: Claim) -> list[Finding]:
                 Finding(
                     policy="P06",
                     decision=Decision.REJECT,
-                    message=f"{claim.city}每晚 {per_night:.2f} 元，超过 {limit} 元上限",
+                    message=t(
+                        f"{claim.city}每晚 {per_night:.2f} 元，超过 {limit} 元上限",
+                        f"{money(per_night)} per night in {claim.city}, above the {money_limit(limit)} limit",
+                    ),
                 )
             )
     elif claim.category == Category.TRANSPORT and invoice.total_amount > rules.transport_limit:
@@ -88,7 +102,10 @@ def check_rules(invoice: Invoice, claim: Claim) -> list[Finding]:
             Finding(
                 policy="P07",
                 decision=Decision.HUMAN_REVIEW,
-                message=f"交通费 {invoice.total_amount:.2f} 元，超过 {rules.transport_limit:g} 元上限，需附行程说明",
+                message=t(
+                    f"交通费 {invoice.total_amount:.2f} 元，超过 {rules.transport_limit:g} 元上限，需附行程说明",
+                    f"Transport {money(invoice.total_amount)}, above the {money_limit(rules.transport_limit)} limit; a trip explanation is needed",
+                ),
             )
         )
     elif claim.category == Category.OFFICE and invoice.total_amount > rules.office_limit:
@@ -96,7 +113,10 @@ def check_rules(invoice: Invoice, claim: Claim) -> list[Finding]:
             Finding(
                 policy="P08",
                 decision=Decision.REJECT,
-                message=f"办公用品 {invoice.total_amount:.2f} 元，超过 {rules.office_limit:g} 元上限",
+                message=t(
+                    f"办公用品 {invoice.total_amount:.2f} 元，超过 {rules.office_limit:g} 元上限",
+                    f"Office supplies {money(invoice.total_amount)}, above the {money_limit(rules.office_limit)} limit",
+                ),
             )
         )
 
@@ -105,7 +125,10 @@ def check_rules(invoice: Invoice, claim: Claim) -> list[Finding]:
             Finding(
                 policy="P09",
                 decision=Decision.REJECT,
-                message=f"发票项目 {invoice.item} 属于不予报销项目",
+                message=t(
+                    f"发票项目 {invoice.item} 属于不予报销项目",
+                    f"Invoice item {invoice.item} is not reimbursable",
+                ),
             )
         )
     else:
@@ -116,7 +139,10 @@ def check_rules(invoice: Invoice, claim: Claim) -> list[Finding]:
                 Finding(
                     policy="P10",
                     decision=Decision.HUMAN_REVIEW,
-                    message=f"发票项目属于{category.value}，报销单填写{claim.category.value}",
+                    message=t(
+                        f"发票项目属于{category.value}，报销单填写{claim.category.value}",
+                        f"Invoice is for {category_label(category.value)}, but the claim says {category_label(claim.category.value)}",
+                    ),
                 )
             )
 
@@ -126,7 +152,10 @@ def check_rules(invoice: Invoice, claim: Claim) -> list[Finding]:
             Finding(
                 policy="P11",
                 decision=Decision.HUMAN_REVIEW,
-                message=f"报销金额 {claim.claim_amount:.2f} 元，超过 {rules.large_amount:g} 元，需人工复核",
+                message=t(
+                    f"报销金额 {claim.claim_amount:.2f} 元，超过 {rules.large_amount:g} 元，需人工复核",
+                    f"Claim of {money(claim.claim_amount)} is above {money_limit(rules.large_amount)} and needs human review",
+                ),
             )
         )
     return findings
@@ -144,6 +173,9 @@ def check_invoice_no(invoice: Invoice, claim: Claim) -> list[Finding]:
         Finding(
             policy="P12",
             decision=Decision.HUMAN_REVIEW,
-            message=f"报销单发票号 {claim.invoice_no} 与发票上的 {invoice.invoice_no} 不一致",
+            message=t(
+                f"报销单发票号 {claim.invoice_no} 与发票上的 {invoice.invoice_no} 不一致",
+                f"Invoice number on the claim ({claim.invoice_no}) differs from the invoice ({invoice.invoice_no})",
+            ),
         )
     ]

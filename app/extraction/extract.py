@@ -10,6 +10,7 @@ from pydantic import ValidationError
 
 from app.extraction.cache import ExtractionCache
 from app.extraction.pdf_text import read_pdf_text
+from app.i18n import IS_EN, t
 from app.llm import LLMClient
 from app.schemas import ExtractionResult, Invoice
 
@@ -30,6 +31,20 @@ PROMPTS["v2"] = PROMPTS["v1"] + """
 把 2026年10月01日 等中文日期写成 YYYY-MM-DD。
 税率「免税」和「不征税」都写成 0。
 若 PDF 只有扫描图片，请仔细读取图像中的每个字段，尤其是发票号码。"""
+if IS_EN:
+    # 英文版发票：澳元、GST，以及英文日期。
+    PROMPTS = {"v1": """Extract the nine Invoice fields from this invoice and return JSON.
+Write the invoice date as YYYY-MM-DD.
+Write amounts as plain numbers, without $ signs or thousands separators.
+Write the GST rate as a decimal: 10% is 0.1, and "GST-free" is 0.
+Copy the 20-digit invoice number exactly, as a string, keeping any leading zeros.
+Only copy what the invoice says; do not calculate or correct any amount or field.
+An invoice that does not add up is exactly what the later P04 check looks for, so never fix it."""}
+    PROMPTS["v2"] = PROMPTS["v1"] + """
+Use the numeric amounts and ignore any amount written out in words; drop $ signs and commas.
+Convert dates such as 1 October 2026 to YYYY-MM-DD.
+If the PDF is only a scanned image, read every field in the image carefully, especially the invoice number."""
+
 EXTRACTION_PROMPT = PROMPTS["v1"]
 
 
@@ -55,9 +70,9 @@ def extract_invoice(pdf_path: Path, client: LLMClient, prompt_version: str = "v1
     source = "text" if raw_text else "pdf"
     pdf_bytes = None if raw_text else pdf_path.read_bytes()
     if raw_text:
-        prompt = PROMPTS[prompt_version] + f"\n\n发票文本：\n{raw_text}"
+        prompt = PROMPTS[prompt_version] + t(f"\n\n发票文本：\n{raw_text}", f"\n\nInvoice text:\n{raw_text}")
     else:
-        prompt = PROMPTS[prompt_version] + "\n\n请读取附带的 PDF 发票。"
+        prompt = PROMPTS[prompt_version] + t("\n\n请读取附带的 PDF 发票。", "\n\nRead the attached PDF invoice.")
     error: str | None = None
 
     for attempt in range(1, MAX_ATTEMPTS + 1):
@@ -71,7 +86,7 @@ def extract_invoice(pdf_path: Path, client: LLMClient, prompt_version: str = "v1
                 invoice=None,
                 source=source,
                 raw_text=raw_text,
-                error=f"模型调用失败：{type(exc).__name__}: {exc}",
+                error=t("模型调用失败：", "Model call failed: ") + f"{type(exc).__name__}: {exc}",
                 attempts=attempt,
                 failure="call",
                 status_code=code if type(code) is int else None,
@@ -93,7 +108,8 @@ def extract_invoice(pdf_path: Path, client: LLMClient, prompt_version: str = "v1
         except ValidationError as exc:
             error = str(exc)
             # 只反馈字段校验错误；模型不能据此计算或修正发票原有金额。
-            prompt += f"\n\n上次输出未通过字段校验：\n{error}\n请按原发票内容重新输出。"
+            prompt += t(f"\n\n上次输出未通过字段校验：\n{error}\n请按原发票内容重新输出。",
+                        f"\n\nThe previous output failed field validation:\n{error}\nOutput again from the original invoice.")
 
     return ExtractionResult(
         invoice=None,

@@ -18,6 +18,7 @@ from langgraph.types import Command
 from app.extraction.cache import ExtractionCache
 from app.graph.audit import build_graph
 from app.llm import LLMClient
+from app.i18n import t
 from app.schemas import AuditReport, AuditStatus, Claim, Decision, ReviewInput
 from app.tools.duplicate_check import load_history
 
@@ -180,9 +181,9 @@ class AuditService:
             if row is None:
                 raise KeyError(audit_id)
             if review.reviewer == row["employee"]:
-                raise ValueError("不能复核自己提交的报销单")
+                raise ValueError(t("不能复核自己提交的报销单", "You cannot review a claim you submitted"))
             if row["status"] != "pending_review":
-                raise ValueError("该审核不在待复核状态")
+                raise ValueError(t("该审核不在待复核状态", "This audit is not waiting for review"))
             if review.decision == Decision.APPROVE:
                 # 待复核单据可同时提交；批准前再查重，避免两单先后通过。
                 approved = self.conn.execute(
@@ -190,9 +191,10 @@ class AuditService:
                     (row["invoice_no"], audit_id),
                 ).fetchone()
                 if approved is not None:
-                    raise ValueError(
-                        f"发票 {row['invoice_no']} 已在报销单 {approved['claim_id']} 通过，不能重复通过"
-                    )
+                    raise ValueError(t(
+                        f"发票 {row['invoice_no']} 已在报销单 {approved['claim_id']} 通过，不能重复通过",
+                        f"Invoice {row['invoice_no']} was already approved on claim {approved['claim_id']}",
+                    ))
             config = {"configurable": {"thread_id": audit_id}}
             result = self.graph.invoke(Command(resume=review.model_dump(mode="json")), config)
             report = result["report"]

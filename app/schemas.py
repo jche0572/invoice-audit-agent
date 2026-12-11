@@ -9,6 +9,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from app.i18n import t
+
 
 class Category(str, Enum):
     """报销单上的费用类别。"""
@@ -44,15 +46,15 @@ class ErrorType(str, Enum):
 class Invoice(BaseModel):
     """发票上能读到的字段，也是字段抽取的目标结构。"""
 
-    invoice_no: str = Field(description="发票号码，20 位数字")
-    issue_date: date = Field(description="开票日期")
-    seller: str = Field(description="销售方名称")
-    buyer: str = Field(description="购买方名称")
-    item: str = Field(description="项目名称，如 *餐饮服务*餐费")
-    pre_tax_amount: float = Field(description="不含税金额（元）")
-    tax_rate: float = Field(description="税率，如 0.06")
-    tax_amount: float = Field(description="税额（元）")
-    total_amount: float = Field(description="价税合计（元）")
+    invoice_no: str = Field(description=t("发票号码，20 位数字", "Invoice number, 20 digits"))
+    issue_date: date = Field(description=t("开票日期", "Invoice date"))
+    seller: str = Field(description=t("销售方名称", "Supplier name"))
+    buyer: str = Field(description=t("购买方名称", "Buyer (bill-to) name"))
+    item: str = Field(description=t("项目名称，如 *餐饮服务*餐费", "Line item description, e.g. *Catering services*Meals"))
+    pre_tax_amount: float = Field(description=t("不含税金额（元）", "Amount excluding GST"))
+    tax_rate: float = Field(description=t("税率，如 0.06", "GST rate as a decimal, e.g. 0.1; 0 if GST-free"))
+    tax_amount: float = Field(description=t("税额（元）", "GST amount"))
+    total_amount: float = Field(description=t("价税合计（元）", "Total including GST"))
 
 
 class Claim(BaseModel):
@@ -98,10 +100,10 @@ class ExtractionResult(BaseModel):
 class Judgment(BaseModel):
     """LLM 只写理由，必要时建议把通过升级为人工复核。"""
 
-    summary: str = Field(description="一两句核对结论说明")
-    reasons: list[str] = Field(description="每条发现对应一句理由，并引用制度编号")
-    escalate: bool = Field(description="规则无问题时是否建议升级为人工复核")
-    escalate_reason: str | None = Field(description="建议升级的具体原因；不升级时为空")
+    summary: str = Field(description=t("一两句核对结论说明", "One or two sentences explaining the audit result"))
+    reasons: list[str] = Field(description=t("每条发现对应一句理由，并引用制度编号", "One reason per finding, citing the policy ID"))
+    escalate: bool = Field(description=t("规则无问题时是否建议升级为人工复核", "Whether to escalate to human review when the rules found no problem"))
+    escalate_reason: str | None = Field(description=t("建议升级的具体原因；不升级时为空", "Specific reason for escalating; null if not escalating"))
 
 
 class ReviewInput(BaseModel):
@@ -117,7 +119,7 @@ class ReviewInput(BaseModel):
         """去掉空白，避免留下没有签名或意见的复核记录。"""
         value = value.strip()
         if not value:
-            raise ValueError("复核人和意见不能为空")
+            raise ValueError(t("复核人和意见不能为空", "Reviewer and comment cannot be empty"))
         return value
 
 

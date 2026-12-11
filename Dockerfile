@@ -2,6 +2,10 @@ FROM python:3.12-slim
 
 WORKDIR /app
 
+# APP_LANG=en 构建英文版（英文界面、英文制度、澳元标准和英文样例发票）；默认中文版。
+ARG APP_LANG=zh
+ENV APP_LANG=${APP_LANG}
+
 # 生成中文样例 PDF 需要文泉驿字体。
 RUN apt-get update && apt-get install -y --no-install-recommends fonts-wqy-zenhei && rm -rf /var/lib/apt/lists/*
 

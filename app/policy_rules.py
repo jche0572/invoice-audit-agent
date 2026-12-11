@@ -7,6 +7,8 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from app.i18n import POLICY_TOML
+
 
 class HotelLimit(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
@@ -30,7 +32,7 @@ class PolicyRules(BaseModel):
 
 
 def _load_versions() -> list[PolicyRules]:
-    path = Path(os.environ.get("POLICY_CONFIG", Path(__file__).resolve().parents[1] / "config/policy.toml"))
+    path = Path(os.environ.get("POLICY_CONFIG", POLICY_TOML))
     try:
         with path.open("rb") as file:
             raw = tomllib.load(file)

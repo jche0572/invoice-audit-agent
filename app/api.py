@@ -13,6 +13,7 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, ValidationError
 
 from app.assistant import AssistantAnswer, ask_assistant
+from app.i18n import t
 from app.llm import GeminiClient
 from app.schemas import AuditStatus, Claim, ReviewInput
 from app.service import AuditService
@@ -30,7 +31,7 @@ HISTORY = ROOT / "data" / "generated" / "reimbursed_history.json"
 
 def create_app(service: AuditService | None = None) -> FastAPI:
     """可注入假客户端服务；默认服务直到请求时才读取模型密钥。"""
-    app = FastAPI(title="财务单据核对 Agent")
+    app = FastAPI(title=t("财务单据核对 Agent", "Invoice Audit Agent"))
     current_service = service
     service_lock = threading.Lock()
 
@@ -58,13 +59,13 @@ def create_app(service: AuditService | None = None) -> FastAPI:
         claim: str = Form(...), file: UploadFile = File(...), audit_service: AuditService = Depends(get_service)
     ) -> AuditStatus:
         if file.content_type != "application/pdf":
-            raise HTTPException(422, "请上传 PDF 文件")
+            raise HTTPException(422, t("请上传 PDF 文件", "Please upload a PDF file"))
         try:
             fields = json.loads(claim)
-            fields["invoice_file"] = file.filename or "上传发票.pdf"
+            fields["invoice_file"] = file.filename or t("上传发票.pdf", "uploaded-invoice.pdf")
             parsed = Claim.model_validate(fields)
         except (ValueError, TypeError, ValidationError) as exc:
-            raise HTTPException(422, f"报销单格式无效：{exc}") from exc
+            raise HTTPException(422, t(f"报销单格式无效：{exc}", f"Invalid claim: {exc}")) from exc
         RUNTIME.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(suffix=".pdf", dir=RUNTIME, delete=False) as temp:
             temp_path = Path(temp.name)
@@ -89,14 +90,14 @@ def create_app(service: AuditService | None = None) -> FastAPI:
         try:
             return audit_service.get(audit_id)
         except KeyError as exc:
-            raise HTTPException(404, "审核记录不存在") from exc
+            raise HTTPException(404, t("审核记录不存在", "Audit not found")) from exc
 
     @app.post("/audits/{audit_id}/review", response_model=AuditStatus)
     def review(audit_id: str, body: ReviewInput, audit_service: AuditService = Depends(get_service)) -> AuditStatus:
         try:
             return audit_service.review(audit_id, body)
         except KeyError as exc:
-            raise HTTPException(404, "审核记录不存在") from exc
+            raise HTTPException(404, t("审核记录不存在", "Audit not found")) from exc
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 
@@ -107,7 +108,7 @@ def create_app(service: AuditService | None = None) -> FastAPI:
         try:
             audit = audit_service.get(audit_id)
         except KeyError as exc:
-            raise HTTPException(404, "审核记录不存在") from exc
+            raise HTTPException(404, t("审核记录不存在", "Audit not found")) from exc
         return ask_assistant(audit_service, audit, body.question)
 
     return app

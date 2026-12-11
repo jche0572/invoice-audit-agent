@@ -12,6 +12,8 @@ from typing import Protocol
 from dotenv import load_dotenv
 from pydantic import BaseModel
 
+from app.i18n import t
+
 
 # ---------- 客户端接口 ----------
 
@@ -46,7 +48,8 @@ class GeminiClient:
         load_dotenv()
         key = os.getenv("GEMINI_API_KEY")
         if not key:
-            raise ValueError("缺少 GEMINI_API_KEY，请复制 .env.example 为 .env 并在 .env 中填写密钥")
+            raise ValueError(t("缺少 GEMINI_API_KEY，请复制 .env.example 为 .env 并在 .env 中填写密钥",
+                               "GEMINI_API_KEY is missing; copy .env.example to .env and set the key"))
 
         # 模型更新换代很快，旧模型可能下线；README 有查询可用模型的命令。
         self.model = model or os.getenv("GEMINI_MODEL") or "gemini-3.5-flash-lite"

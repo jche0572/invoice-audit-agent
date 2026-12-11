@@ -8,11 +8,15 @@ import re
 from functools import cache
 from pathlib import Path
 
+from app.i18n import POLICY_MD, t
+
 
 # ---------- 制度条文 ----------
 
 # 从 app/tools/ 定位到项目根目录下的制度文件。
-POLICY_PATH = Path(__file__).resolve().parents[2] / "data" / "policy.md"
+# 英文版（APP_LANG=en）读取 data/policy_en.md。
+POLICY_PATH = POLICY_MD
+SEP = t("：", ": ")
 
 
 @cache
@@ -26,12 +30,12 @@ def load_policies() -> dict[str, str]:
         match = re.fullmatch(r"\*\*(P\d{2}) (.+)\*\*", line)
         if match:
             if policy_id is not None:
-                policies[policy_id] = f"{policy_id} {title}：" + "\n".join(body)
+                policies[policy_id] = f"{policy_id} {title}{SEP}" + "\n".join(body)
             policy_id, title, body = match.group(1), match.group(2), []
         elif policy_id is not None and line and not line.startswith("#"):
             body.append(line)
     if policy_id is not None:
-        policies[policy_id] = f"{policy_id} {title}：" + "\n".join(body)
+        policies[policy_id] = f"{policy_id} {title}{SEP}" + "\n".join(body)
     return policies
 
 
@@ -39,5 +43,5 @@ def get_policy(policy_id: str) -> str:
     """按编号返回制度原文，编号不存在时说明原因。"""
     policies = load_policies()
     if policy_id not in policies:
-        raise KeyError(f"找不到制度条款 {policy_id}")
+        raise KeyError(t(f"找不到制度条款 {policy_id}", f"Policy {policy_id} not found"))
     return policies[policy_id]

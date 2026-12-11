@@ -19,6 +19,8 @@ An LLM agent that audits expense claims against invoices and a reimbursement pol
 
 **在线演示：https://invoice-audit-agent-zb71.onrender.com**（Render 免费实例，闲置后首次打开需等待约 1 分钟唤醒；审核记录在重启后清空。）
 
+**English edition**: set `APP_LANG=en` to run an English version with an English UI, an English expense policy in AUD with 10% GST (`config/policy_en.toml`, `data/policy_en.md`), and English sample tax invoices. The audit logic is the same; only language, currency and limits change. 设置 `APP_LANG=en` 即为英文版（英文界面、澳元标准、英文样例发票），不设置时仍是原来的中文版。
+
 阶段 0–7 已全部完成：合成数据、四个核对工具、字段抽取、LangGraph 编排、人工复核界面、评测（最难数据集 120 张结论准确率 99.2%、漏拦 0）、Docker 与 CI 部署。
 
 ## 快速开始
@@ -248,6 +250,8 @@ docker run -p 8501:8501 --env-file .env invoice-audit-agent
 单容器模式通过 `PORT` 指定页面端口，接口只监听容器内部。
 
 **线上部署（Render）**：在 Render 新建 Docker Web Service，来源填公开仓库地址，选 `main` 分支和免费套餐，环境变量添加 `GEMINI_API_KEY`。镜像默认启动单容器模式，自动使用 Render 分配的端口。用公开仓库地址部署时不会随推送自动更新，需要在控制台点 Manual Deploy。免费实例闲置 15 分钟会休眠，也没有持久化存储。
+
+**英文版部署**：再新建一个 Render 服务，设置环境变量 `APP_LANG=en`（Render 会把环境变量作为构建参数传入，镜像构建时即生成英文样例），其余同上。中文版服务不需要改动。
 
 **Hugging Face Spaces（备选）**：README 开头的配置和 `sync-hf.yml` 保留可用，但目前 Docker Space 需要付费 PRO。启用时在 Space Secrets 添加 `GEMINI_API_KEY`，在 GitHub 添加 Secret `HF_TOKEN` 和 Variable `HF_SPACE`（`<hf用户名>/invoice-audit-agent`）；未设置 `HF_SPACE` 时同步会自动跳过。密钥不要提交到仓库。
 

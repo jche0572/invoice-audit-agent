@@ -6,6 +6,7 @@
 from decimal import Decimal
 
 from app.policy_rules import rules_for
+from app.i18n import money, t
 from app.schemas import Claim, Decision, Finding, Invoice
 
 
@@ -27,7 +28,10 @@ def check_amount(invoice: Invoice, claim: Claim) -> list[Finding]:
             Finding(
                 policy="P04",
                 decision=Decision.REJECT,
-                message=f"发票金额不符：价税合计差 {sum_diff:.2f} 元，税额差 {tax_diff:.2f} 元",
+                message=t(
+                    f"发票金额不符：价税合计差 {sum_diff:.2f} 元，税额差 {tax_diff:.2f} 元",
+                    f"Invoice arithmetic is off: total differs by ${sum_diff:.2f}, GST differs by ${tax_diff:.2f}",
+                ),
             )
         )
 
@@ -37,7 +41,10 @@ def check_amount(invoice: Invoice, claim: Claim) -> list[Finding]:
             Finding(
                 policy="P03",
                 decision=Decision.REJECT,
-                message=f"报销金额 {claim.claim_amount:.2f} 元与发票价税合计 {invoice.total_amount:.2f} 元不一致",
+                message=t(
+                    f"报销金额 {claim.claim_amount:.2f} 元与发票价税合计 {invoice.total_amount:.2f} 元不一致",
+                    f"Claim amount {money(claim.claim_amount)} does not match invoice total {money(invoice.total_amount)}",
+                ),
             )
         )
     return findings

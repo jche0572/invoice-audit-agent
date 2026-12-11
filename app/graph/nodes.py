@@ -14,6 +14,7 @@ from langgraph.types import interrupt
 from app.extraction.cache import ExtractionCache
 from app.extraction.extract import extract_invoice
 from app.graph.state import AuditState
+from app.i18n import IS_EN, t
 from app.llm import LLMClient
 from app.schemas import AuditReport, Decision, Finding, Judgment, ReviewInput, ReviewRecord, RunStats, StepTrace
 from app.tools import run_all_checks, suggest_decision
@@ -28,6 +29,16 @@ reasons 至少写一条；没有检查发现时，简要说明日期、金额、
 你不能把驳回或人工复核改成通过，也不能在没有驳回发现时判驳回。
 只有规则未查出问题、但确有可疑之处时，才能设置 escalate=true，并写明 escalate_reason。
 AI 偶尔会答错，因此不能让模型的文字放过不合规的报销单。"""
+
+JUDGE_PROMPT_EN = """Using the claim, the invoice fields, the code findings and the policy text, write a one- or two-sentence summary and the reasons, and return Judgment JSON. Write everything in English.
+The decision has already been made by the rule code; you only explain it, and every reason must cite the relevant policy ID.
+Write at least one reason; if there are no findings, briefly say the date, amount, duplicate, limit and item checks all passed.
+You may not turn a rejection or human review into an approval, and you may not reject when there is no rejection finding.
+Only when the rules found nothing but something is genuinely suspicious may you set escalate=true and give escalate_reason.
+AI can be wrong, so the model's wording must never let a non-compliant claim through."""
+
+if IS_EN:
+    JUDGE_PROMPT = JUDGE_PROMPT_EN
 
 
 # ---------- 抽取和检查 ----------
@@ -57,8 +68,8 @@ def check_node(state: AuditState) -> dict[str, object]:
 
 def template_reasons(findings: list[Finding]) -> list[str]:
     """模型漏写理由时，按代码发现补全，不让模型影响规则结论。"""
-    return [f"{finding.policy}：{finding.message}" for finding in findings] or [
-        "已核对 P01–P13 各项规则，未发现违反制度的情况"
+    return [f"{finding.policy}{t('：', ': ')}{finding.message}" for finding in findings] or [
+        t("已核对 P01–P13 各项规则，未发现违反制度的情况", "Checked rules P01–P13; no policy violations found")
     ]
 
 
@@ -68,13 +79,15 @@ def judge_node(state: AuditState, client: LLMClient) -> dict[str, object]:
     assert invoice is not None
     findings = state["findings"]
     policy_ids = list(dict.fromkeys(finding.policy for finding in findings))
-    context = {
-        "报销单": state["claim"].model_dump(mode="json"),
-        "发票": invoice.model_dump(mode="json"),
-        "检查发现": [finding.model_dump(mode="json") for finding in findings],
-        "基线结论": state["baseline_decision"].value,
-        "制度原文": {policy_id: get_policy(policy_id) for policy_id in policy_ids},
-    }
+    keys = (("claim", "invoice", "findings", "baseline_decision", "policy_text") if IS_EN
+            else ("报销单", "发票", "检查发现", "基线结论", "制度原文"))
+    context = dict(zip(keys, (
+        state["claim"].model_dump(mode="json"),
+        invoice.model_dump(mode="json"),
+        [finding.model_dump(mode="json") for finding in findings],
+        state["baseline_decision"].value,
+        {policy_id: get_policy(policy_id) for policy_id in policy_ids},
+    )))
     prompt = JUDGE_PROMPT + "\n\n" + json.dumps(context, ensure_ascii=False, indent=2)
     try:
         judgment = Judgment.model_validate_json(client.generate_json(prompt, Judgment))
@@ -85,7 +98,7 @@ def judge_node(state: AuditState, client: LLMClient) -> dict[str, object]:
     except Exception:
         return {
             "judgment": Judgment(
-                summary="依据制度规则完成核对。",
+                summary=t("依据制度规则完成核对。", "Checked against the policy rules."),
                 reasons=template_reasons(findings),
                 escalate=False,
                 escalate_reason=None,
@@ -128,16 +141,18 @@ def human_review_node(state: AuditState, pause_for_review: bool = False) -> dict
             state["claim"].claim_id, extraction.failure, extraction.error,
         )
         reason = (
-            "发票自动识别暂时不可用，本单已转人工复核。"
+            t("发票自动识别暂时不可用，本单已转人工复核。",
+              "Automatic invoice reading is temporarily unavailable; this claim has been sent to human review.")
             if extraction.failure == "call"
-            else "发票自动识别结果不完整，本单已转人工复核。"
+            else t("发票自动识别结果不完整，本单已转人工复核。",
+                   "The invoice could not be read completely; this claim has been sent to human review.")
         )
         update = {
             "decision": Decision.HUMAN_REVIEW,
             "needs_review": True,
             "review_reason": reason,
             "judgment": Judgment(
-                summary="发票字段抽取失败，需人工复核。",
+                summary=t("发票字段抽取失败，需人工复核。", "Invoice fields could not be extracted; human review needed."),
                 reasons=[reason],
                 escalate=False,
                 escalate_reason=None,
@@ -146,7 +161,7 @@ def human_review_node(state: AuditState, pause_for_review: bool = False) -> dict
         }
     else:
         if state["baseline_decision"] == Decision.HUMAN_REVIEW:
-            reason = "；".join(finding.message for finding in state["findings"] if finding.decision == Decision.HUMAN_REVIEW)
+            reason = t("；", "; ").join(finding.message for finding in state["findings"] if finding.decision == Decision.HUMAN_REVIEW)
         else:
             reason = state["judgment"].escalate_reason
         update = {"decision": Decision.HUMAN_REVIEW, "needs_review": True, "review_reason": reason}
