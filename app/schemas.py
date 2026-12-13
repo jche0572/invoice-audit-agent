@@ -166,6 +166,7 @@ class AuditReport(BaseModel):
     review_reason: str | None = Field(description="需要人工复核的原因")
     judge_source: Literal["llm", "template"] = Field(description="理由来自模型还是模板")
     extraction: ExtractionResult = Field(description="发票字段抽取结果")
+    crosscheck: dict[str, dict] | None = None
     review: ReviewRecord | None = None
     stats: RunStats | None = None
 
@@ -176,6 +177,7 @@ class AuditStatus(BaseModel):
     audit_id: str
     claim_id: str
     employee: str | None = None
+    claim_amount: float | None = None
     status: Literal["pending_review", "done"]
     created_at: datetime
     updated_at: datetime

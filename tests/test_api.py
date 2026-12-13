@@ -109,6 +109,15 @@ def test_uploaded_pdf_uses_audit_id(api: tuple[TestClient, dict], tmp_path: Path
     assert (tmp_path / "uploads" / f"{audit_id}.pdf").read_bytes() == b"%PDF-fake"
 
 
+def test_submit_before_first_policy_returns_422(api: tuple[TestClient, dict], tmp_path: Path) -> None:
+    client, claim = api
+    claim["submit_date"] = "1900-01-01"
+    response = submit(client, claim)
+    assert response.status_code == 422
+    assert response.json()["detail"] == "提交日期早于报销制度生效日期，请核对"
+    assert not (tmp_path / "uploads").exists()
+
+
 def test_http_errors(api: tuple[TestClient, dict]) -> None:
     client, claim = api
     assert client.get("/audits/missing").status_code == 404
@@ -126,3 +135,91 @@ def test_http_errors(api: tuple[TestClient, dict]) -> None:
         {"decision": "approve", "reviewer": "财务", "comment": " "},
     ):
         assert client.post(f"/audits/{audit_id}/review", json=body).status_code == 422
+
+
+def test_image_upload_and_original(api: tuple[TestClient, dict], tmp_path: Path) -> None:
+    """图片以 MIME 决定后缀，原件响应保持图片类型。"""
+    client, claim = api
+    from tests.test_graph import FakeClient
+    # 现有假客户端只接受 PDF 参数，这里使用支持图片 MIME 的薄包装。
+    _, label, _ = sample(ErrorType.CATEGORY_MISMATCH)
+    class ImageClient(FakeClient):
+        def generate_json(self, prompt, schema, pdf_bytes=None, mime_type="application/pdf"):
+            return super().generate_json(prompt, schema, pdf_bytes)
+    image_service = AuditService(ImageClient(label.invoice), tmp_path / "image.db", tmp_path / "history.json")
+    image_api = TestClient(create_app(image_service))
+    response = image_api.post("/audits", data={"claim": json.dumps(claim)}, files={"file": ("wrong.pdf", b"image-data", "image/png")})
+    assert response.status_code == 200
+    audit_id = response.json()["audit_id"]
+    assert (tmp_path / "uploads" / f"{audit_id}.png").read_bytes() == b"image-data"
+    original = image_api.get(f"/audits/{audit_id}/invoice")
+    assert original.status_code == 200 and original.headers["content-type"].startswith("image/png")
+    assert original.content == b"image-data"
+    assert response.json()["pending"]["crosscheck"] is not None
+
+
+def test_upload_size_limit(api: tuple[TestClient, dict]) -> None:
+    client, claim = api
+    response = client.post("/audits", data={"claim": json.dumps(claim)}, files={"file": ("large.jpg", b"x" * (10 * 1024 * 1024 + 1), "image/jpeg")})
+    assert response.status_code == 413
+    assert response.json()["detail"] == "单个文件不能超过 10MB"
+
+
+def test_original_fallback_and_traversal(
+    api: tuple[TestClient, dict], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, claim = api
+    from app.schemas import Claim
+    _, label, _ = sample(ErrorType.CATEGORY_MISMATCH)
+    service = AuditService(FakeClient(label.invoice), tmp_path / "fallback.db", tmp_path / "history.json")
+    client = TestClient(create_app(service))
+    project = tmp_path / "project"
+    sample_pdf = project / "data" / "generated" / "invoices" / "C0001.pdf"
+    sample_pdf.parent.mkdir(parents=True)
+    sample_pdf.write_bytes(b"%PDF-fake")
+    (project / "README.md").write_text("outside data")
+    monkeypatch.setattr("app.service.__file__", str(project / "app" / "service.py"))
+    claim["invoice_file"] = "invoices/C0001.pdf"
+    audit_id = service.submit(Claim.model_validate(claim), sample_pdf).audit_id
+    (tmp_path / "uploads" / f"{audit_id}.pdf").unlink()
+    assert client.get(f"/audits/{audit_id}/invoice").status_code == 200
+    claim["invoice_file"] = "../../README.md"
+    second = service.submit(Claim.model_validate({**claim, "claim_id": "C0002"}), sample_pdf).audit_id
+    (tmp_path / "uploads" / f"{second}.pdf").unlink()
+    assert client.get(f"/audits/{second}/invoice").status_code == 404
+    assert client.get("/audits/missing/invoice").status_code == 404
+
+
+def test_extract_endpoint_reuses_cache(api: tuple[TestClient, dict]) -> None:
+    client, claim = api
+    file = {"file": ("invoice.pdf", b"%PDF-fake", "application/pdf")}
+    recognized = client.post("/invoices/extract", files=file)
+    assert recognized.status_code == 200
+    assert recognized.json()["invoice"]["invoice_no"] == claim["invoice_no"]
+    submitted = submit(client, claim).json()
+    assert submitted["pending"]["extraction"]["cached"] is True
+
+
+def test_extract_failure_is_business_message(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _, label, _ = sample()
+    fake = FakeClient(label.invoice)
+    fake.invoice_error = RuntimeError("secret failure")
+    service = AuditService(fake, tmp_path / "audit.db", tmp_path / "history.json")
+    monkeypatch.setattr("app.extraction.extract.read_pdf_text", lambda path: "样例发票文本")
+    response = TestClient(create_app(service)).post("/invoices/extract", files={"file": ("x.pdf", b"%PDF-fake", "application/pdf")})
+    assert response.status_code == 200
+    assert response.json()["invoice"] is None
+    assert "secret" not in response.text
+
+
+def test_static_mount_only_when_built(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import app.api as api_module
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setattr(api_module, "ROOT", empty)
+    assert TestClient(create_app()).get("/").status_code == 404
+    (empty / "web" / "dist").mkdir(parents=True)
+    (empty / "web" / "dist" / "index.html").write_text("<title>报销审核台</title>")
+    site = TestClient(create_app())
+    assert site.get("/").status_code == 200
+    assert site.get("/health").json() == {"status": "ok"}

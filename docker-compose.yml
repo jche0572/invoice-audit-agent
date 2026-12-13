@@ -1,5 +1,5 @@
 services:
-  # 接口保存审核记录，健康检查使用 Python 标准库。
+  # API 同时托管 React 页面并保存审核记录。
   api:
     build: .
     image: invoice-audit-agent
@@ -15,8 +15,9 @@ services:
       timeout: 5s
       retries: 3
 
-  # 页面复用同一镜像，并通过服务名访问接口。
+  # 旧版 Streamlit 页面作为可选服务保留。
   ui:
+    profiles: ["legacy"]
     build: .
     image: invoice-audit-agent
     command: ["streamlit", "run", "ui/app.py", "--server.headless", "true", "--server.address", "0.0.0.0", "--server.port", "8501"]

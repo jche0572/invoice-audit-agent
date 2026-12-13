@@ -1,3 +1,14 @@
+# ---------- 第一阶段：构建 React 前端 ----------
+# 只在镜像构建时按锁文件安装前端依赖，产物是 web/dist 静态文件。
+FROM node:22-slim AS web
+
+WORKDIR /web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci
+COPY web/ ./
+RUN npm run build
+
+# ---------- 第二阶段：Python 运行环境 ----------
 FROM python:3.12-slim
 
 WORKDIR /app
@@ -11,11 +22,13 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # 构建时生成样例和查重历史；运行时目录归非 root 用户所有。
 COPY . .
+COPY --from=web /web/dist /app/web/dist
 RUN python -m data.generate \
     && mkdir -p /app/data/runtime \
     && useradd --create-home --uid 1000 app \
     && chown -R app:app /app/data/runtime
 
 USER app
-EXPOSE 8000 8501
+# API 同时托管前端，单端口即可。
+EXPOSE 8000
 CMD ["scripts/start.sh"]

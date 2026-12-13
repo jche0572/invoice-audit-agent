@@ -2,6 +2,7 @@
   "version": "0.0.1",
   "configurations": [
     {"name": "api", "runtimeExecutable": ".venv-1/bin/uvicorn", "runtimeArgs": ["app.api:app", "--port", "8000"], "port": 8000},
+    {"name": "web", "runtimeExecutable": "npm", "runtimeArgs": ["--prefix", "web", "run", "dev", "--", "--port", "5173"], "port": 5173},
     {"name": "ui", "runtimeExecutable": ".venv-1/bin/streamlit", "runtimeArgs": ["run", "ui/app.py", "--server.port", "8501", "--server.headless", "true"], "port": 8501}
   ]
 }

@@ -4,7 +4,7 @@ emoji: 🧾
 colorFrom: green
 colorTo: blue
 sdk: docker
-app_port: 8501
+app_port: 8000
 pinned: false
 short_description: LLM 抽取发票 + 代码核对报销制度 + 人工复核
 ---
@@ -289,6 +289,21 @@ python -m eval.compare eval/results/audit_模型A_时间.json eval/results/audit
 
 结果文件：`real_20261213_152749.json`（38 张原图）、`real_20261213_153148.json`（202 张）、`real_label_check_20261213_153029.json`（文心对人工）、`crosscheck_20261213_155054.json`（P14）。
 
+## 前端（React）
+
+`web/` 提供员工提交与「我的报销」、财务复核员工作台和并排核对原件的复核页。演示身份切换保存在浏览器本地，不是登录。审核结论仍由后端规则和复核员决定；字段更正用于记录核对结果。
+
+本地开发先启动接口，再启动前端：
+
+```bash
+.venv-1/bin/uvicorn app.api:app --reload --port 8000
+npm --prefix web run dev
+```
+
+打开 `http://localhost:5173`。前端开发服务器代理接口请求。`npm --prefix web run build` 生成 `web/dist`；目录存在时，FastAPI 在 API 路由之后托管构建产物。旧版 Streamlit 保留在 `ui/app.py`，可用 `.venv-1/bin/streamlit run ui/app.py` 单独启动。
+
+演示 P14 完整复核流程时，在项目根目录运行 `.venv-1/bin/python -m scripts.seed_demo`。脚本使用 C0008 合成发票和离线假客户端，模拟首次识别把票号读错、第二次从票面大号和小号读对，生成一张 `DEMO-P14-C0008` 待复核单据；P12 也会同时提示票号不一致。切换到「财务复核 · 王芳」，在工作台打开该单，采纳票面票号，填写意见后通过即可。重复运行脚本会跳过已有编号，不调用真实模型。
+
 ## 阶段 7：部署
 
 需要 `.env` 里有 `GEMINI_API_KEY`（还没有 `.env` 时，从 `.env.example` 复制一份再填写；已有的不要覆盖）。本地双容器部署：
@@ -297,16 +312,16 @@ python -m eval.compare eval/results/audit_模型A_时间.json eval/results/audit
 docker compose up --build
 ```
 
-页面在 `http://localhost:8501`，接口在 `http://localhost:8000`。镜像构建时会生成样例数据和查重历史；接口的 `data/runtime/` 使用命名卷保存审核记录。
+React 页面及接口在 `http://localhost:8000`。如需旧版 Streamlit，运行 `docker compose --profile legacy up --build`，旧版页面在 `http://localhost:8501`。镜像构建时会生成样例数据和查重历史；接口的 `data/runtime/` 使用命名卷保存审核记录。
 
 只提供一个外部端口的平台可启动单容器模式：
 
 ```bash
 docker build -t invoice-audit-agent .
-docker run -p 8501:8501 --env-file .env invoice-audit-agent
+docker run -p 8000:8000 --env-file .env invoice-audit-agent
 ```
 
-单容器模式通过 `PORT` 指定页面端口，接口只监听容器内部。
+单容器模式通过 `PORT` 指定统一端口，接口与 React 页面由同一服务提供。
 
 **线上部署（Render）**：在 Render 新建 Docker Web Service，来源填公开仓库地址，选 `main` 分支和免费套餐，环境变量添加 `GEMINI_API_KEY`。镜像默认启动单容器模式，自动使用 Render 分配的端口。用公开仓库地址部署时不会随推送自动更新，需要在控制台点 Manual Deploy。免费实例闲置 15 分钟会休眠，也没有持久化存储。
 
@@ -320,10 +335,11 @@ GitHub Actions 在 push 和 pull request 时先用 Python 3.12 运行离线测�
 data/        报销制度、数据生成器
 app/         Agent 核心代码（schemas、工具、编排、接口）
 app/graph/   LangGraph 核对流程
-ui/          Streamlit 页面
+web/         React 前端（员工提交、单据工作台、复核页）
+ui/          旧版 Streamlit 页面（保留）
 eval/        评测脚本
 tests/       pytest 测试
-scripts/     单容器启动脚本
+scripts/     单容器启动脚本、P14 演示种子数据
 Dockerfile、docker-compose.yml、.dockerignore   容器部署配置
 .github/workflows/ci.yml   离线测试与镜像构建
 .github/workflows/sync-hf.yml   CI 成功后同步 Hugging Face Space
@@ -339,3 +355,4 @@ Dockerfile、docker-compose.yml、.dockerignore   容器部署配置
 - [x] 阶段 5：FastAPI + Streamlit + 人工复核
 - [x] 阶段 6：评测（100+ 样本，模型 / prompt 对比）
 - [x] 阶段 7：Docker、CI、部署
+- [x] 之后：真实发票评测、P14 交叉核对、复核更正记录、React 前端

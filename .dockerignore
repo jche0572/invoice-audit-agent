@@ -12,3 +12,7 @@ __pycache__/
 data/generated*
 data/runtime/
 eval/results/
+
+# 前端在镜像内重新构建
+web/node_modules/
+web/dist/

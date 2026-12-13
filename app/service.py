@@ -17,6 +17,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
 from app.extraction.cache import ExtractionCache
+from app.extraction.extract import extract_invoice
 from app.graph.audit import build_graph
 from app.llm import LLMClient
 from app.schemas import AuditReport, AuditStatus, Claim, Decision, Invoice, ReviewInput
@@ -64,9 +65,10 @@ class AuditService:
         if "employee" not in {row["name"] for row in self.conn.execute("PRAGMA table_info(audits)")}:
             self.conn.execute("ALTER TABLE audits ADD COLUMN employee TEXT")
         self.conn.commit()
+        self.extraction_cache = ExtractionCache(self.db_path.parent / "extraction_cache.db")
         self.graph = build_graph(
             client, SqliteSaver(self.conn, serde=JsonPlusSerializer(allowed_msgpack_modules=CHECKPOINT_TYPES)),
-            pause_for_review=True, cache=ExtractionCache(self.db_path.parent / "extraction_cache.db"),
+            pause_for_review=True, cache=self.extraction_cache,
         )
 
     def _history(self) -> dict[str, str]:
@@ -91,10 +93,12 @@ class AuditService:
     def _status(self, row: sqlite3.Row) -> AuditStatus:
         config = {"configurable": {"thread_id": row["audit_id"]}}
         snapshot = self.graph.get_state(config)
+        claim = Claim.model_validate(snapshot.values["claim"])
         pending = AuditReport.model_validate(snapshot.interrupts[0].value) if snapshot.interrupts else None
         report = AuditReport.model_validate(snapshot.values["report"]) if row["status"] == "done" else None
         return AuditStatus(
-            audit_id=row["audit_id"], claim_id=row["claim_id"], employee=row["employee"], status=row["status"],
+            audit_id=row["audit_id"], claim_id=row["claim_id"], employee=row["employee"],
+            claim_amount=claim.claim_amount, status=row["status"],
             created_at=datetime.fromisoformat(row["created_at"]),
             updated_at=datetime.fromisoformat(row["updated_at"]), report=report, pending=pending,
         )
@@ -103,7 +107,7 @@ class AuditService:
         """审核新单；只有转人工的单据会停在检查点。"""
         with self.lock:
             audit_id = uuid4().hex
-            upload_path = self.db_path.parent / "uploads" / f"{audit_id}.pdf"
+            upload_path = self.db_path.parent / "uploads" / f"{audit_id}{Path(pdf_path).suffix.lower()}"
             if Path(pdf_path).exists():
                 upload_path.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(pdf_path, upload_path)
@@ -212,6 +216,27 @@ class AuditService:
 
     # ---------- 字段更正 ----------
 
+    def invoice_path(self, audit_id: str) -> Path:
+        """优先返回上传原件；样例路径只能指向项目 data 目录。"""
+        with self.lock:
+            row = self.conn.execute("SELECT * FROM audits WHERE audit_id = ?", (audit_id,)).fetchone()
+            if row is None:
+                raise KeyError(audit_id)
+            uploads = list((self.db_path.parent / "uploads").glob(f"{audit_id}.*"))
+            if uploads:
+                return uploads[0]
+            snapshot = self.graph.get_state({"configurable": {"thread_id": audit_id}})
+            claim = Claim.model_validate(snapshot.values["claim"])
+            data_root = Path(__file__).resolve().parents[1] / "data"
+            candidate = (data_root / "generated" / claim.invoice_file).resolve()
+            if candidate.is_relative_to(data_root.resolve()) and candidate.is_file():
+                return candidate
+            raise FileNotFoundError(audit_id)
+
+    def extract(self, path: Path):
+        """预识别和正式审核共用文件内容缓存。"""
+        return extract_invoice(path, self.client, cache=self.extraction_cache)
+
     def record_correction(self, audit_id: str, reviewer: str, field: str, corrected_value: str) -> dict:
         """记录复核员对九个发票字段的原件核对结果。"""
         if field not in Invoice.model_fields:
@@ -240,8 +265,8 @@ class AuditService:
                 raise ValueError("该审核不在待复核状态")
             snapshot = self.graph.get_state({"configurable": {"thread_id": audit_id}})
             claim = Claim.model_validate(snapshot.values["claim"])
-            upload = self.db_path.parent / "uploads" / f"{audit_id}.pdf"
-            invoice_file = str(upload if upload.exists() else claim.invoice_file)
+            uploads = list((self.db_path.parent / "uploads").glob(f"{audit_id}.*"))
+            invoice_file = str(uploads[0] if uploads else claim.invoice_file)
             extraction = snapshot.values["extraction"]
             invoice = extraction.invoice if hasattr(extraction, "invoice") else extraction["invoice"]
             model_value = getattr(invoice, field, None) if invoice is not None else None

@@ -20,6 +20,7 @@ class AuditState(TypedDict):
     pdf_path: Path
     history: dict[str, str]
     extraction: NotRequired[ExtractionResult]
+    crosscheck: NotRequired[dict[str, dict]]
     crosscheck_findings: NotRequired[list[Finding]]
     findings: NotRequired[list[Finding]]
     baseline_decision: NotRequired[Decision]

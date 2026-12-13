@@ -52,7 +52,11 @@ def crosscheck_node(state: AuditState, client: LLMClient, enabled: bool = True) 
     if not enabled or os.getenv("CROSSCHECK", "on").lower() == "off":
         return {"crosscheck_findings": []}
     result = crosscheck(state["extraction"], state["pdf_path"], client)
-    return {"crosscheck_findings": check_crosscheck(result)}
+    # 检查点只保存普通字典，避免自定义 dataclass 反序列化限制。
+    return {
+        "crosscheck_findings": check_crosscheck(result),
+        "crosscheck": {name: vars(field) for name, field in result.fields.items()},
+    }
 
 
 def check_node(state: AuditState) -> dict[str, object]:
@@ -195,6 +199,7 @@ def build_report(state: AuditState, decision: Decision) -> AuditReport:
         review_reason=state["review_reason"],
         judge_source=state["judge_source"],
         extraction=state["extraction"],
+        crosscheck=state.get("crosscheck"),
         review=state.get("review"),
     )
 

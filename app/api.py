@@ -10,10 +10,13 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ValidationError
 
 from app.assistant import AssistantAnswer, ask_assistant
 from app.llm import GeminiClient
+from app.policy_rules import rules_for
 from app.schemas import AuditStatus, Claim, ReviewInput
 from app.service import AuditService
 
@@ -23,6 +26,8 @@ from app.service import AuditService
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / "data" / "runtime"
 HISTORY = ROOT / "data" / "generated" / "reimbursed_history.json"
+FILE_TYPES = {"application/pdf": ".pdf", "image/jpeg": ".jpg", "image/png": ".png"}
+MAX_UPLOAD = 10 * 1024 * 1024
 
 
 # ---------- 接口 ----------
@@ -54,6 +59,26 @@ def create_app(service: AuditService | None = None) -> FastAPI:
                         raise HTTPException(503, str(exc)) from exc
         return current_service
 
+    def save_temp(file: UploadFile) -> Path:
+        """按 MIME 保存原始格式，并在读取时限制大小。"""
+        suffix = FILE_TYPES.get(file.content_type or "")
+        if suffix is None:
+            raise HTTPException(422, "请上传 PDF、JPG 或 PNG 发票")
+        RUNTIME.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(suffix=suffix, dir=RUNTIME, delete=False) as temp:
+            path = Path(temp.name)
+            size = 0
+            try:
+                while chunk := file.file.read(1024 * 1024):
+                    size += len(chunk)
+                    if size > MAX_UPLOAD:
+                        raise HTTPException(413, "单个文件不能超过 10MB")
+                    temp.write(chunk)
+            except Exception:
+                path.unlink(missing_ok=True)
+                raise
+        return path
+
     @app.get("/health")
     def health() -> dict[str, str]:
         return {"status": "ok"}
@@ -62,24 +87,33 @@ def create_app(service: AuditService | None = None) -> FastAPI:
     def submit(
         claim: str = Form(...), file: UploadFile = File(...), audit_service: AuditService = Depends(get_service)
     ) -> AuditStatus:
-        if file.content_type != "application/pdf":
-            raise HTTPException(422, "请上传 PDF 文件")
         try:
             fields = json.loads(claim)
             fields["invoice_file"] = file.filename or "上传发票.pdf"
             parsed = Claim.model_validate(fields)
         except (ValueError, TypeError, ValidationError) as exc:
             raise HTTPException(422, f"报销单格式无效：{exc}") from exc
-        RUNTIME.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(suffix=".pdf", dir=RUNTIME, delete=False) as temp:
-            temp_path = Path(temp.name)
-            try:
-                while chunk := file.file.read(1024 * 1024):
-                    temp.write(chunk)
-                temp.flush()
-                return audit_service.submit(parsed, temp_path)
-            finally:
-                temp_path.unlink(missing_ok=True)
+        try:
+            rules_for(parsed.submit_date)
+        except ValueError as exc:
+            raise HTTPException(422, "提交日期早于报销制度生效日期，请核对") from exc
+        temp_path = save_temp(file)
+        try:
+            return audit_service.submit(parsed, temp_path)
+        finally:
+            temp_path.unlink(missing_ok=True)
+
+    @app.post("/invoices/extract")
+    def extract(file: UploadFile = File(...), audit_service: AuditService = Depends(get_service)) -> dict:
+        temp_path = save_temp(file)
+        try:
+            result = audit_service.extract(temp_path)
+            return {
+                "invoice": result.invoice.model_dump(mode="json") if result.invoice else None,
+                "message": "发票字段已识别，请核对后提交。" if result.invoice else "暂未识别完整，可继续提交并由复核员核对。",
+            }
+        finally:
+            temp_path.unlink(missing_ok=True)
 
     @app.get("/audits", response_model=list[AuditStatus])
     def list_audits(
@@ -95,6 +129,16 @@ def create_app(service: AuditService | None = None) -> FastAPI:
             return audit_service.get(audit_id)
         except KeyError as exc:
             raise HTTPException(404, "审核记录不存在") from exc
+
+    @app.head("/audits/{audit_id}/invoice")
+    @app.get("/audits/{audit_id}/invoice")
+    def get_invoice(audit_id: str, audit_service: AuditService = Depends(get_service)) -> FileResponse:
+        try:
+            path = audit_service.invoice_path(audit_id)
+        except (KeyError, FileNotFoundError) as exc:
+            raise HTTPException(404, "发票原件不存在") from exc
+        media_type = {suffix: mime for mime, suffix in FILE_TYPES.items()}[path.suffix.lower()]
+        return FileResponse(path, media_type=media_type)
 
     @app.post("/audits/{audit_id}/review", response_model=AuditStatus)
     def review(audit_id: str, body: ReviewInput, audit_service: AuditService = Depends(get_service)) -> AuditStatus:
@@ -130,6 +174,8 @@ def create_app(service: AuditService | None = None) -> FastAPI:
             raise HTTPException(404, "审核记录不存在") from exc
         return ask_assistant(audit_service, audit, body.question)
 
+    if (ROOT / "web" / "dist").is_dir():
+        app.mount("/", StaticFiles(directory=ROOT / "web" / "dist", html=True), name="web")
     return app
 
 
