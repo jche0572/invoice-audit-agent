@@ -7,7 +7,8 @@ import logging
 import shutil
 import sqlite3
 import threading
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from uuid import uuid4
 
@@ -18,7 +19,7 @@ from langgraph.types import Command
 from app.extraction.cache import ExtractionCache
 from app.graph.audit import build_graph
 from app.llm import LLMClient
-from app.schemas import AuditReport, AuditStatus, Claim, Decision, ReviewInput
+from app.schemas import AuditReport, AuditStatus, Claim, Decision, Invoice, ReviewInput
 from app.tools.duplicate_check import load_history
 
 
@@ -53,6 +54,11 @@ class AuditService:
             audit_id TEXT PRIMARY KEY, claim_id TEXT NOT NULL, invoice_no TEXT NOT NULL,
             status TEXT NOT NULL, final_decision TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
             employee TEXT
+        )""")
+        self.conn.execute("""CREATE TABLE IF NOT EXISTS field_corrections (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, audit_id TEXT NOT NULL, invoice_file TEXT NOT NULL,
+            field TEXT NOT NULL, model_value TEXT, corrected_value TEXT NOT NULL,
+            reviewer TEXT NOT NULL, created_at TEXT NOT NULL
         )""")
         # 旧库保留原有审核记录，只补上员工列。
         if "employee" not in {row["name"] for row in self.conn.execute("PRAGMA table_info(audits)")}:
@@ -203,3 +209,56 @@ class AuditService:
             self.conn.commit()
             self._log_stats(report)
             return self._status(self.conn.execute("SELECT * FROM audits WHERE audit_id = ?", (audit_id,)).fetchone())
+
+    # ---------- 字段更正 ----------
+
+    def record_correction(self, audit_id: str, reviewer: str, field: str, corrected_value: str) -> dict:
+        """记录复核员对九个发票字段的原件核对结果。"""
+        if field not in Invoice.model_fields:
+            raise ValueError("只能更正发票识别字段")
+        reviewer, corrected_value = reviewer.strip(), corrected_value.strip()
+        if not reviewer or not corrected_value:
+            raise ValueError("复核人和更正值不能为空")
+        if field in {"pre_tax_amount", "tax_rate", "tax_amount", "total_amount"}:
+            try:
+                if not Decimal(corrected_value).is_finite():
+                    raise InvalidOperation
+            except InvalidOperation as exc:
+                raise ValueError("金额或税率须填写数字") from exc
+        if field == "issue_date":
+            try:
+                date.fromisoformat(corrected_value)
+            except ValueError as exc:
+                raise ValueError("开票日期须填写 YYYY-MM-DD") from exc
+        with self.lock:
+            row = self.conn.execute("SELECT * FROM audits WHERE audit_id = ?", (audit_id,)).fetchone()
+            if row is None:
+                raise KeyError(audit_id)
+            if reviewer == row["employee"]:
+                raise ValueError("不能复核自己提交的报销单")
+            if row["status"] != "pending_review":
+                raise ValueError("该审核不在待复核状态")
+            snapshot = self.graph.get_state({"configurable": {"thread_id": audit_id}})
+            claim = Claim.model_validate(snapshot.values["claim"])
+            upload = self.db_path.parent / "uploads" / f"{audit_id}.pdf"
+            invoice_file = str(upload if upload.exists() else claim.invoice_file)
+            extraction = snapshot.values["extraction"]
+            invoice = extraction.invoice if hasattr(extraction, "invoice") else extraction["invoice"]
+            model_value = getattr(invoice, field, None) if invoice is not None else None
+            if isinstance(invoice, dict):
+                model_value = invoice.get(field)
+            now = datetime.now(timezone.utc).isoformat()
+            cursor = self.conn.execute(
+                """INSERT INTO field_corrections
+                   (audit_id, invoice_file, field, model_value, corrected_value, reviewer, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (audit_id, invoice_file, field, str(model_value) if model_value is not None else None,
+                 corrected_value, reviewer, now),
+            )
+            self.conn.commit()
+            return dict(self.conn.execute("SELECT * FROM field_corrections WHERE id = ?", (cursor.lastrowid,)).fetchone())
+
+    def list_corrections(self) -> list[dict]:
+        """按时间顺序列出更正，供评测标注导出。"""
+        with self.lock:
+            return [dict(row) for row in self.conn.execute("SELECT * FROM field_corrections ORDER BY created_at, id")]

@@ -58,7 +58,8 @@ class RateLimitedClient:
         """让图节点读取底层客户端最近一次响应的用量。"""
         return getattr(self.client, "last_usage", None)
 
-    def generate_json(self, prompt: str, schema: type[BaseModel], pdf_bytes: bytes | None = None) -> str:
+    def generate_json(self, prompt: str, schema: type[BaseModel], pdf_bytes: bytes | None = None,
+                      mime_type: str = "application/pdf") -> str:
         """限速调用模型，429 时等待后重试。"""
         retry = 0
         self.last_wait_seconds = 0.0
@@ -73,7 +74,9 @@ class RateLimitedClient:
                     now = self.clock()
             self.last_started = now
             try:
-                return self.client.generate_json(prompt, schema, pdf_bytes=pdf_bytes)
+                if mime_type == "application/pdf":
+                    return self.client.generate_json(prompt, schema, pdf_bytes=pdf_bytes)
+                return self.client.generate_json(prompt, schema, pdf_bytes=pdf_bytes, mime_type=mime_type)
             except Exception as exc:
                 if is_daily_quota_error(exc):
                     self.quota_exhausted = True

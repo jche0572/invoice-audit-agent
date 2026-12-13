@@ -70,7 +70,8 @@ pytest                             # 运行测试
 | 金额校验 | P03、P04 | `app/tools/amount_check.py` |
 | 查重 | P02 | `app/tools/duplicate_check.py` |
 | 规则检查 | P01、P05–P13 | `app/tools/rule_check.py`、`app/tools/suspicious_check.py` |
-| 制度检索 | P01–P13 | `app/tools/policy_lookup.py` |
+| 关键字段交叉核对 | P14 | `app/extraction/crosscheck.py`、`app/tools/crosscheck_check.py` |
+| 制度检索 | P01–P14 | `app/tools/policy_lookup.py` |
 
 ## 字段抽取
 
@@ -98,7 +99,7 @@ python -m eval.eval_extraction --n 5
 ## Agent 编排
 
 ```text
-START → extract ─成功→ check → judge → route ─自动→ auto_decision → report → END
+START → extract ─成功→ crosscheck → check → judge → route ─自动→ auto_decision → report → END
               │                         └─转人工→ human_review → report → END
               └─失败────────────────────────────→ human_review → report → END
 ```
@@ -110,6 +111,20 @@ START → extract ─成功→ check → judge → route ─自动→ auto_decis
 ```bash
 python -m eval.eval_audit --n 5
 ```
+
+### 关键字段交叉核对（P14）
+
+真实发票评测发现发票号码可能只错读一位；b14 和 b139 的原图与缩小图两次识别还重复了同一处 6→5 错读，影响 P12 和重复报销检查。成功抽取后，P14 对可复制文本 PDF 用规则读取 20 位号码（旧票读取 No/№ 后的 8 位号码）和「（小写）」金额；没有明确文字的字段跳过。图片及扫描 PDF 再调用一次模型，但第二路只分别誊写右上角大号、右侧小号（全电发票可没有小号）、小写数字金额及中文大写金额。代码换算大写金额并比较各路读数；旧票缺少小号、金额无法换算、读数分歧或调用失败均转人工对照原件。交叉核对一致不会自动批准。图片和扫描 PDF 每张多一次调用；缓存命中时仍重新核对。设 `CROSSCHECK=off` 可关闭，完整评测可用 `--no-crosscheck` 比较。在 38 张真实发票原图上评测：
+
+| 指标 | 结果 |
+|---|---|
+| 模型读错的字段被拦下 | **2/2** |
+| 本来正确的字段被误报 | **0/74** |
+| 额外模型调用 | 每张图片 1 次（文字层 PDF 用规则，不加调用） |
+
+b14 这张最能说明为什么第二路要换个读法：重读右上角大号号码时，模型又读成了同样的错号 12270850，是右侧小字号码 12270860 把错误揭了出来。合成数据回归（标准 20 张、难例 20 张）结论准确率仍为 100%，没有新增误报；难例中的扫描件平均多 0.4 秒。
+
+可用 `python -m eval.eval_crosscheck --labels PATH --image-dir DIR` 评测；支持 `--limit`、`--resume`、`--cache`，结果写入 `eval/results/crosscheck_*.json` 和 `.jsonl`，分别统计大号、小号和大写金额等路径检出的错误字段。
 
 ## 人工复核与界面
 
@@ -137,8 +152,14 @@ streamlit run ui/app.py
 | `GET /audits?status=pending_review` | 按 `status` 或 `employee` 筛选审核；不传参数列出全部 |
 | `GET /audits/{audit_id}` | 查看一条审核及报告或草稿 |
 | `POST /audits/{audit_id}/review` | 提交复核人、通过/驳回及意见 |
+| `POST /audits/{audit_id}/corrections` | 待复核单据记录一个识别字段更正 |
+| `GET /corrections` | 按时间列出字段更正 |
 | `POST /audits/{audit_id}/assistant` | 用 `{"question": "..."}` 向只读复核助手提问 |
 | `GET /health` | 服务健康检查 |
+
+### 复核纠正积累真实标注
+
+财务复核员可在待复核单据的「更正识别字段」中记录原件上的正确值；服务保存首次识别值、更正值、复核人和时间，提交人不能更正自己的单据。更正只积累评测标注，不改变本次规则结论。运行 `python -m eval.real.export_corrections --db data/runtime/audit.db --out PATH` 可按发票合并更正，未更正字段写 `null`，再将该文件交给 `eval.eval_real --labels PATH`。目前还没有真实复核更正数据，这条通路已用测试验证可以导出并评测。
 
 ## 复核助手（Agent）
 
@@ -156,7 +177,7 @@ streamlit run ui/app.py
 
 `data/runtime/` 保存本地运行时数据库和上传 PDF，已加入忽略列表。
 
-服务将成功的发票字段抽取缓存在 `data/runtime/extraction_cache.db`。缓存键包含 PDF 内容的 SHA-256、模型名、提示词版本和抽取提示词的 SHA-256；同一 PDF 再次提交时复用字段与原文，但金额、查重、制度规则、P12、P13 等检查每次都会重新运行。评测默认关闭缓存，需要时可用 `eval.eval_audit --cache PATH` 启用。
+服务将成功的发票字段抽取缓存在 `data/runtime/extraction_cache.db`。缓存键包含 PDF 内容的 SHA-256、模型名、提示词版本和抽取提示词的 SHA-256；同一 PDF 再次提交时复用字段与原文，但金额、查重、制度规则、P12–P14 等检查每次都会重新运行。评测默认关闭缓存，需要时可用 `eval.eval_audit --cache PATH` 启用。
 
 ## 阶段 6：评测
 
@@ -227,6 +248,46 @@ python -m eval.compare eval/results/audit_模型A_时间.json eval/results/audit
 | 结论准确率 | 100% | 100% | 不变 |
 
 无缓存时，时间几乎全部花在两次模型调用上：读发票约 0.99s，写理由约 0.89s，代码核对不到 1ms。结果文件：`…_20261210_104035.json`（无缓存）、`…_20261210_104152.json`（命中缓存）。
+
+### 真实发票评测
+
+前面的评测都用合成发票，只能证明规则和流程写对了，证明不了模型在真实照片上读得准。这一节用公开的真实发票照片补上这块。
+
+**数据来源**（图片和标注只放在已忽略的 `data/real/`，不入库）：
+
+| 数据 | 内容 | 标注 | 许可 |
+|---|---|---|---|
+| 飞桨 AI Studio 165561 | 38 张旧版增值税专用发票照片（4208×3120） | **人工标注**（PaddleOCR KIE，7 个字段） | CC BY-SA |
+| 飞桨 AI Studio `megemini/zzsptfp` | 202 张照片（缩小一半），包含上面 38 张 | 文心模型自动抽取，未经人工核对 | MIT |
+
+**局限要说清楚**：这批发票全部是同一家销售方开给同一家购买方的手机发票，版式只有一种。它能检验「模型读真实照片准不准」，检验不了「各种版式都能读」。公开、带字段标注、版式多样的中国增值税发票数据集，我在 GitHub、Hugging Face、魔搭、飞桨、Kaggle 上都没有找到。
+
+**结果一：38 张人工标注（以看图裁决后的结果为准）**
+
+| 字段 | 准确率 |
+|---|---|
+| 开票日期、购买方、不含税金额、税率、税额、价税合计 | 100% |
+| 发票号码 | 94.7%（36/38） |
+| 整张发票全部字段正确 | 94.7%（36/38） |
+
+自动比对时一共有 4 处分歧，逐张看原图裁决：2 处是人工标注写错（b140 价税合计、b8 购买方），2 处是模型读错。模型的两处错误类型相同，都是把发票号码里的 6 读成 5（b14、b139）。
+
+**结果二：202 张文心标注（一致率，仅供参考）**：金额、税率、日期、销售方 97–100%，发票号码 95.5%。文心标签本身也有错，例如有折扣行的发票（合计 6397.43）被标成首行金额 6405.98，这几处其实是模型对、标签错。先在 38 张上核对文心标签与人工标注的一致率（97–100%），再决定它只能作参考。
+
+**结果三：照片清晰度有影响**：同样 38 张，原图错 2 处，缩小一半的图错 4 处（多了两次「购机汇」读成「购机机」）。所以上传时应保留原图。
+
+**这些结果带来了 P14**：发票号码读错会让 P12 和查重失效，而且 b14、b139 在原图和缩小图上错得一模一样，属于系统性误读。见上文「关键字段交叉核对（P14）」。
+
+```bash
+.venv-1/bin/python -m eval.real.convert_zzsptfp
+.venv-1/bin/python -m eval.real.convert_zzsfp_human
+.venv-1/bin/python -m eval.real.compare_labels
+.venv-1/bin/python -m eval.eval_real --labels data/real/zzsfp_labeled/labels.jsonl --prompt v3
+.venv-1/bin/python -m eval.eval_crosscheck --labels data/real/zzsfp_labeled/labels_adjudicated.jsonl --prompt v3
+# 中断后可用 --resume eval/results/real_时间.jsonl 续跑；--cache PATH 可启用抽取缓存
+```
+
+结果文件：`real_20261213_152749.json`（38 张原图）、`real_20261213_153148.json`（202 张）、`real_label_check_20261213_153029.json`（文心对人工）、`crosscheck_20261213_155054.json`（P14）。
 
 ## 阶段 7：部署
 

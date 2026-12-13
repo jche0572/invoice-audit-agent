@@ -5,6 +5,7 @@
 
 import json
 import logging
+import os
 from datetime import datetime, timezone
 from time import perf_counter
 from typing import Literal
@@ -13,11 +14,13 @@ from langgraph.types import interrupt
 
 from app.extraction.cache import ExtractionCache
 from app.extraction.extract import extract_invoice
+from app.extraction.crosscheck import crosscheck
 from app.graph.state import AuditState
 from app.llm import LLMClient
 from app.schemas import AuditReport, Decision, Finding, Judgment, ReviewInput, ReviewRecord, RunStats, StepTrace
 from app.tools import run_all_checks, suggest_decision
 from app.tools.policy_lookup import get_policy
+from app.tools.crosscheck_check import check_crosscheck
 
 
 # ---------- LLM 判断要求 ----------
@@ -44,11 +47,20 @@ def route_after_extract(state: AuditState) -> Literal["check", "human_review"]:
     return "check" if state["extraction"].invoice is not None else "human_review"
 
 
+def crosscheck_node(state: AuditState, client: LLMClient, enabled: bool = True) -> dict[str, object]:
+    """缓存只复用首次抽取；每次审核重跑交叉核对，避免复用旧的核验结论。"""
+    if not enabled or os.getenv("CROSSCHECK", "on").lower() == "off":
+        return {"crosscheck_findings": []}
+    result = crosscheck(state["extraction"], state["pdf_path"], client)
+    return {"crosscheck_findings": check_crosscheck(result)}
+
+
 def check_node(state: AuditState) -> dict[str, object]:
     """运行确定性检查，并给出纯规则基线结论。"""
     invoice = state["extraction"].invoice
     assert invoice is not None
     findings = run_all_checks(invoice, state["claim"], state["history"], state["extraction"].raw_text)
+    findings += state.get("crosscheck_findings", [])
     return {"findings": findings, "baseline_decision": suggest_decision(findings)}
 
 
@@ -58,7 +70,7 @@ def check_node(state: AuditState) -> dict[str, object]:
 def template_reasons(findings: list[Finding]) -> list[str]:
     """模型漏写理由时，按代码发现补全，不让模型影响规则结论。"""
     return [f"{finding.policy}：{finding.message}" for finding in findings] or [
-        "已核对 P01–P13 各项规则，未发现违反制度的情况"
+        "已核对 P01–P14 各项规则，未发现违反制度的情况"
     ]
 
 

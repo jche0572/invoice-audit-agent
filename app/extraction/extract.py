@@ -1,6 +1,6 @@
-"""发票字段抽取入口：先读 PDF 文本，再用 LLM 填写 Invoice。
+"""发票字段抽取入口：PDF 先读文本，图片直接交给 LLM 填写 Invoice。
 
-输入 PDF 路径和 LLMClient，返回 ExtractionResult；字段校验失败只重试一次。
+输入 PDF 或图片路径和 LLMClient，返回 ExtractionResult；字段校验失败只重试一次。
 """
 
 from hashlib import sha256
@@ -30,6 +30,10 @@ PROMPTS["v2"] = PROMPTS["v1"] + """
 把 2026年10月01日 等中文日期写成 YYYY-MM-DD。
 税率「免税」和「不征税」都写成 0。
 若 PDF 只有扫描图片，请仔细读取图像中的每个字段，尤其是发票号码。"""
+PROMPTS["v3"] = PROMPTS["v2"] + """
+旧版增值税发票的 invoice_no 只填「发票号码」（通常为 8 位），不要填「发票代码」或「机打号码」。
+有多行货物时，item 填第一行货物名称，pre_tax_amount 和 tax_amount 填「合计」行的金额和税额，tax_rate 填第一行税率。
+buyer 和 seller 分别填购买方、销售方的名称。"""
 EXTRACTION_PROMPT = PROMPTS["v1"]
 
 
@@ -38,7 +42,7 @@ EXTRACTION_PROMPT = PROMPTS["v1"]
 
 def extract_invoice(pdf_path: Path, client: LLMClient, prompt_version: str = "v1",
                     cache: ExtractionCache | None = None) -> ExtractionResult:
-    """从发票 PDF 提取并校验字段，失败时返回原因而不抛校验异常。"""
+    """从发票 PDF 或图片提取并校验字段，失败时返回原因。"""
     if cache is not None and not pdf_path.exists():
         cache = None
     if cache is not None:
@@ -51,18 +55,24 @@ def extract_invoice(pdf_path: Path, client: LLMClient, prompt_version: str = "v1
         hit = cache.get(*key)
         if hit is not None:
             return hit.model_copy(update={"cached": True})
-    raw_text = read_pdf_text(pdf_path)
-    source = "text" if raw_text else "pdf"
+    mime_type = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"}.get(pdf_path.suffix.lower())
+    raw_text = "" if mime_type else read_pdf_text(pdf_path)
+    source = "image" if mime_type else ("text" if raw_text else "pdf")
     pdf_bytes = None if raw_text else pdf_path.read_bytes()
     if raw_text:
         prompt = PROMPTS[prompt_version] + f"\n\n发票文本：\n{raw_text}"
+    elif mime_type:
+        prompt = PROMPTS[prompt_version] + "\n\n请读取附带的发票图片。"
     else:
         prompt = PROMPTS[prompt_version] + "\n\n请读取附带的 PDF 发票。"
     error: str | None = None
 
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
-            response = client.generate_json(prompt, Invoice, pdf_bytes=pdf_bytes)
+            if mime_type:
+                response = client.generate_json(prompt, Invoice, pdf_bytes=pdf_bytes, mime_type=mime_type)
+            else:
+                response = client.generate_json(prompt, Invoice, pdf_bytes=pdf_bytes)
         # SDK 的网络、额度、配置等异常类型各异，统一转成抽取失败结果。
         except Exception as exc:
             # 这类调用故障重试一次通常无用；只对字段校验失败重试。

@@ -18,3 +18,4 @@ eval/results/
 
 # 运行时数据（上传的 PDF、复核数据库）
 data/runtime/
+data/real/

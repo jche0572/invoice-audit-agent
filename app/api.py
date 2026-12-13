@@ -37,6 +37,11 @@ def create_app(service: AuditService | None = None) -> FastAPI:
     class AssistantQuestion(BaseModel):
         question: str
 
+    class CorrectionInput(BaseModel):
+        reviewer: str
+        field: str
+        corrected_value: str
+
     def get_service() -> AuditService:
         nonlocal current_service
         if current_service is None:
@@ -99,6 +104,21 @@ def create_app(service: AuditService | None = None) -> FastAPI:
             raise HTTPException(404, "审核记录不存在") from exc
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
+
+    @app.post("/audits/{audit_id}/corrections")
+    def record_correction(
+        audit_id: str, body: CorrectionInput, audit_service: AuditService = Depends(get_service)
+    ) -> dict:
+        try:
+            return audit_service.record_correction(audit_id, body.reviewer, body.field, body.corrected_value)
+        except KeyError as exc:
+            raise HTTPException(404, "审核记录不存在") from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.get("/corrections")
+    def list_corrections(audit_service: AuditService = Depends(get_service)) -> list[dict]:
+        return audit_service.list_corrections()
 
     @app.post("/audits/{audit_id}/assistant", response_model=AssistantAnswer)
     def assistant(

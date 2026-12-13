@@ -31,11 +31,16 @@ def evaluate_audits(
     case_path: Path | None = None,
     prior_cases: list[dict[str, Any]] | None = None,
     cache: ExtractionCache | None = None,
+    crosscheck_enabled: bool = True,
 ) -> dict[str, Any] | None:
     """运行完整图并记录结论、条款、升级和漏拦情况。"""
     print(f"使用模型 {client.model}，共 {len(pairs)} 张发票", flush=True)
-    graph = (build_graph(client, prompt_version=prompt_version, cache=cache) if cache is not None
-             else build_graph(client, prompt_version=prompt_version))
+    options = {"prompt_version": prompt_version}
+    if cache is not None:
+        options["cache"] = cache
+    if not crosscheck_enabled:
+        options["crosscheck_enabled"] = False
+    graph = build_graph(client, **options)
     cases = list(prior_cases or [])
     done = {case["claim_id"] for case in cases}
     for index, (claim, label) in enumerate(pairs, start=1):
@@ -215,6 +220,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--prompt", choices=["v1", "v2"], default="v1")
     parser.add_argument("--resume", type=Path, help="已有逐张 JSONL 结果")
     parser.add_argument("--cache", type=Path, help="启用抽取缓存并指定 SQLite 文件")
+    parser.add_argument("--no-crosscheck", action="store_true", help="关闭 P14，便于评测对比")
     args = parser.parse_args(argv)
     if args.n == 0:
         print("没有可评测的发票")
@@ -234,10 +240,12 @@ def main(argv: list[str] | None = None) -> int:
     client = RateLimitedClient(gemini, interval=args.interval)
     case_path = args.resume or Path(__file__).resolve().parent / "results" / f"audit_{client.model.replace('/', '-')}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.jsonl"
     cache = ExtractionCache(args.cache) if args.cache else None
-    result = evaluate_audits(pairs, data_dir, history, client, args.prompt, case_path, read_cases(args.resume), cache)
+    result = evaluate_audits(pairs, data_dir, history, client, args.prompt, case_path, read_cases(args.resume),
+                             cache, crosscheck_enabled=not args.no_crosscheck)
     if result is None:
         return 1
     result["case_file"] = str(case_path)
+    result["crosscheck_enabled"] = not args.no_crosscheck
     print_results(result)
     print(f"结果已保存：{save_results(result)}")
     return 0

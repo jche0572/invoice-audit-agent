@@ -1,6 +1,6 @@
 """定义抽取与判断共用的 LLM 接口，并提供 Gemini 客户端。
 
-输入提示词、Pydantic 输出模型和可选 PDF 字节，返回 JSON 字符串。
+输入提示词、Pydantic 输出模型和可选文件字节及媒体类型，返回 JSON 字符串。
 Protocol 让离线测试使用假客户端；更换模型供应商只需实现同一个方法。
 """
 
@@ -19,7 +19,8 @@ from pydantic import BaseModel
 class LLMClient(Protocol):
     """用指定的 Pydantic 模型约束 JSON 输出。"""
 
-    def generate_json(self, prompt: str, schema: type[BaseModel], pdf_bytes: bytes | None = None) -> str:
+    def generate_json(self, prompt: str, schema: type[BaseModel], pdf_bytes: bytes | None = None,
+                      mime_type: str = "application/pdf") -> str:
         """生成符合指定模型结构的 JSON 字符串。"""
         ...
 
@@ -66,13 +67,14 @@ class GeminiClient:
             ),
         )
 
-    def generate_json(self, prompt: str, schema: type[BaseModel], pdf_bytes: bytes | None = None) -> str:
+    def generate_json(self, prompt: str, schema: type[BaseModel], pdf_bytes: bytes | None = None,
+                      mime_type: str = "application/pdf") -> str:
         """请求 Gemini 按指定模型结构返回 JSON。"""
         from google.genai import types
 
         contents = prompt
         if pdf_bytes is not None:
-            contents = [prompt, types.Part.from_bytes(data=pdf_bytes, mime_type="application/pdf")]
+            contents = [prompt, types.Part.from_bytes(data=pdf_bytes, mime_type=mime_type)]
         response = self._client.models.generate_content(
             model=self.model,
             contents=contents,

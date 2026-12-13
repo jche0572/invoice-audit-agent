@@ -23,6 +23,9 @@ STATUSES = {"pending_review": "待复核", "done": "已完成"}
 # 与 data/generate.py 的 EMPLOYEES 一致。streamlit 只把 ui/ 放进导入路径，不能直接 import data。
 EMPLOYEES = ["张伟", "李娜", "王强", "刘洋", "陈静", "杨帆", "赵磊", "黄敏", "周杰", "吴婷"]
 REVIEWERS = ["王芳", "孙丽"]
+INVOICE_FIELDS = {"invoice_no": "发票号码", "issue_date": "开票日期", "seller": "销售方",
+                  "buyer": "购买方", "item": "项目名称", "pre_tax_amount": "不含税金额",
+                  "tax_rate": "税率", "tax_amount": "税额", "total_amount": "价税合计"}
 # 复核助手的工具名在界面上显示为中文。
 TOOL_LABELS = {"get_report": "查本单报告", "employee_history": "查员工历史", "similar_reviews": "查同类复核案例", "get_policy": "查制度原文"}
 
@@ -145,6 +148,17 @@ def review_tab(reviewer: str) -> None:
         # 标题带上提交人，复核员一眼能看出是谁的单子。
         with st.expander(f"{audit['claim_id']} · 提交人：{audit.get('employee') or '未知'}", expanded=True):
             show_report(audit["pending"])
+            with st.expander("更正识别字段"):
+                with st.form(f"correction_{audit['audit_id']}"):
+                    field = st.selectbox("字段", list(INVOICE_FIELDS), format_func=INVOICE_FIELDS.get)
+                    corrected_value = st.text_input("原件上的正确值")
+                    corrected = st.form_submit_button("记录更正")
+                if corrected:
+                    result = request("POST", f"/audits/{audit['audit_id']}/corrections", json={
+                        "reviewer": reviewer, "field": field, "corrected_value": corrected_value,
+                    })
+                    if result:
+                        st.success("已记录，用于后续核对质量")
             with st.form(f"assistant_{audit['audit_id']}"):
                 question = st.text_input(
                     "问复核助手",
