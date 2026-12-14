@@ -13,7 +13,7 @@ from typing import Literal
 from langgraph.types import interrupt
 
 from app.extraction.cache import ExtractionCache
-from app.extraction.extract import extract_invoice
+from app.extraction.extract import extract_invoice, failure_message
 from app.extraction.crosscheck import crosscheck
 from app.graph.state import AuditState
 from app.llm import LLMClient
@@ -143,11 +143,12 @@ def human_review_node(state: AuditState, pause_for_review: bool = False) -> dict
             "发票抽取失败 claim_id=%s failure=%s error=%s",
             state["claim"].claim_id, extraction.failure, extraction.error,
         )
-        reason = (
-            "发票自动识别暂时不可用，本单已转人工复核。"
-            if extraction.failure == "call"
-            else "发票自动识别结果不完整，本单已转人工复核。"
-        )
+        category, _ = failure_message(extraction)
+        reason = {
+            "busy": "识别服务繁忙，本单已转人工复核。",
+            "unavailable": "识别服务暂不可用，本单已转人工复核。",
+            "unreadable": "部分字段无法从发票中读出，本单已转人工复核。",
+        }[category]
         update = {
             "decision": Decision.HUMAN_REVIEW,
             "needs_review": True,

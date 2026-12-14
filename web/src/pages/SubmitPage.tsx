@@ -11,6 +11,7 @@ export function SubmitPage({ employee, department }: { employee: string; departm
   const [invoice, setInvoice] = useState<Invoice | null>(null)
   const [recognizing, setRecognizing] = useState(false)
   const [message, setMessage] = useState('')
+  const [reason, setReason] = useState<'busy' | 'unavailable' | 'unreadable' | null>(null)
   const [error, setError] = useState('')
   const [drag, setDrag] = useState(false)
   const [category, setCategory] = useState('餐饮')
@@ -28,6 +29,7 @@ export function SubmitPage({ employee, department }: { employee: string; departm
     if (!next) return
     setError('')
     setMessage('')
+    setReason(null)
     setInvoice(null)
     setResult(null)
     if (!['application/pdf', 'image/jpeg', 'image/png'].includes(next.type)) {
@@ -39,18 +41,24 @@ export function SubmitPage({ employee, department }: { employee: string; departm
       return
     }
     setFile(next)
+    await recognize(next)
+  }
+
+  async function recognize(next: File) {
     setRecognizing(true)
+    setError('')
     try {
       const response = await api.extract(next)
       setInvoice(response.invoice)
       setMessage(response.message)
+      setReason(response.reason)
       if (response.invoice) {
         setAmount(formatAmount(response.invoice.total_amount))
         setInvoiceNo(response.invoice.invoice_no)
       }
     } catch (caught) {
-      setMessage('暂未识别完整，可继续手动提交，由复核员核对。')
-      setError((caught as Error).message)
+      setMessage((caught as Error).message)
+      setReason(null)
     } finally {
       setRecognizing(false)
     }
@@ -122,7 +130,9 @@ export function SubmitPage({ employee, department }: { employee: string; departm
             />
           </label>
           {recognizing && <p className="notice" role="status">正在识别发票字段…</p>}
-          {message && <p className="notice">{message}</p>}
+          {message && <p className="notice">{message}{reason === 'busy' && file && (
+            <button type="button" disabled={recognizing} onClick={() => void recognize(file)}>重新识别</button>
+          )}</p>}
           {invoice && (
             <>
               <h3>识别出的发票字段</h3>

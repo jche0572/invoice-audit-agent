@@ -14,6 +14,7 @@ from reportlab.pdfgen import canvas
 
 from app.extraction.extract import extract_invoice
 from app.extraction.pdf_text import read_pdf_text
+from app.graph.audit import CountingClient
 from app.llm import GeminiClient
 from app.schemas import Claim, ExtractionResult, Invoice, Label
 from data.generate import generate
@@ -218,7 +219,7 @@ def test_missing_key_has_chinese_error(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_gemini_client_timeout_and_retry(monkeypatch: pytest.MonkeyPatch) -> None:
-    """本地 SDK 客户端应使用可用的默认模型、60 秒超时和最多两次请求。"""
+    """本地 SDK 客户端应使用可用的默认模型、60 秒超时且不额外重试。"""
     options = []
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
     monkeypatch.delenv("GEMINI_MODEL", raising=False)
@@ -227,7 +228,62 @@ def test_gemini_client_timeout_and_retry(monkeypatch: pytest.MonkeyPatch) -> Non
     client = GeminiClient()
     assert client.model == "gemini-3.5-flash-lite"
     assert options[0]["http_options"].timeout == 60_000
-    assert options[0]["http_options"].retry_options.attempts == 2
+    assert options[0]["http_options"].retry_options.attempts == 1
+
+
+@pytest.mark.parametrize("codes,expected_calls,expected_waits", [
+    ([503, 503, None], 3, [0, 0]),
+    ([429], 1, []),
+    ([503, 503, 503], 3, [0, 0]),
+])
+def test_gemini_retries_only_server_errors(
+    monkeypatch: pytest.MonkeyPatch, codes: list[int | None], expected_calls: int,
+    expected_waits: list[int],
+) -> None:
+    """服务端短暂故障重试两次，额度错误立即返回，测试不实际等待。"""
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr("app.llm.load_dotenv", lambda: False)
+    client = GeminiClient(retry_waits=(0, 0), sleep=lambda seconds: waits.append(seconds))
+    waits: list[float] = []
+    calls = []
+
+    def generate_content(**kwargs):
+        calls.append(kwargs)
+        code = codes[len(calls) - 1]
+        if code is not None:
+            raise FakeAPIError(code)
+        return SimpleNamespace(text="{}", usage_metadata=None)
+
+    client._client = SimpleNamespace(models=SimpleNamespace(generate_content=generate_content))
+    counted = CountingClient(client)
+    if codes[-1] is None:
+        assert counted.generate_json("test", Invoice) == "{}"
+    else:
+        with pytest.raises(FakeAPIError) as error:
+            counted.generate_json("test", Invoice)
+        assert error.value.code == codes[-1]
+    assert len(calls) == client.last_attempts == counted.calls == expected_calls
+    assert waits == expected_waits
+
+
+def test_gemini_retries_http_status_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """普通 HTTP 异常的 response.status_code 也按 5xx 重试。"""
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr("app.llm.load_dotenv", lambda: False)
+    client = GeminiClient(retry_waits=(0, 0), sleep=lambda seconds: None)
+    calls = []
+
+    def generate_content(**kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            error = RuntimeError("server error")
+            error.response = SimpleNamespace(status_code=502)
+            raise error
+        return SimpleNamespace(text="{}", usage_metadata=None)
+
+    client._client = SimpleNamespace(models=SimpleNamespace(generate_content=generate_content))
+    assert client.generate_json("test", Invoice) == "{}"
+    assert len(calls) == 2
 
 
 def test_gemini_usage_metadata(monkeypatch: pytest.MonkeyPatch) -> None:

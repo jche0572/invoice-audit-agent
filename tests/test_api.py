@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.api import app, create_app
-from app.schemas import ErrorType
+from app.schemas import ErrorType, ExtractionResult
 from app.service import AuditService
 from tests.test_graph import FakeClient, sample
 
@@ -210,6 +210,42 @@ def test_extract_failure_is_business_message(tmp_path: Path, monkeypatch: pytest
     assert response.status_code == 200
     assert response.json()["invoice"] is None
     assert "secret" not in response.text
+
+
+@pytest.mark.parametrize("failure,status_code,reason,message", [
+    ("call", 503, "busy", "识别服务繁忙，请稍后点击重新识别；也可以直接提交，由复核员核对。"),
+    ("call", 429, "unavailable", "识别服务暂不可用，可继续手动填写提交，由复核员核对。"),
+    ("validation", None, "unreadable", "部分字段无法从图片中读出，请确认照片清晰完整，或手动填写后提交。"),
+])
+def test_extract_endpoint_failure_reasons(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str,
+    status_code: int | None, reason: str, message: str,
+) -> None:
+    """预识别只返回业务分类和中文提示，不暴露原始错误。"""
+    _, label, _ = sample()
+    service = AuditService(FakeClient(label.invoice), tmp_path / "audit.db", tmp_path / "history.json")
+    monkeypatch.setattr(service, "extract", lambda path: ExtractionResult(
+        invoice=None, source="pdf", raw_text="", error="secret 503 quota model",
+        attempts=1, failure=failure, status_code=status_code,
+    ))
+    response = TestClient(create_app(service)).post(
+        "/invoices/extract", files={"file": ("x.pdf", b"%PDF-fake", "application/pdf")},
+    )
+    assert response.status_code == 200
+    assert response.json() == {"invoice": None, "message": message, "reason": reason}
+
+
+def test_extract_missing_key_is_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """服务尚未配置时预识别仍提供手填提示。"""
+    monkeypatch.setattr("app.api.GeminiClient", lambda: (_ for _ in ()).throw(ValueError("secret key")))
+    response = TestClient(create_app()).post(
+        "/invoices/extract", files={"file": ("x.pdf", b"%PDF-fake", "application/pdf")},
+    )
+    assert response.json() == {
+        "invoice": None,
+        "message": "识别服务暂不可用，可继续手动填写提交，由复核员核对。",
+        "reason": "unavailable",
+    }
 
 
 def test_static_mount_only_when_built(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

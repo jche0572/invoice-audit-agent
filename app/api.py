@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ValidationError
 
 from app.assistant import AssistantAnswer, ask_assistant
+from app.extraction.extract import UNAVAILABLE_MESSAGE, failure_message
 from app.llm import GeminiClient
 from app.policy_rules import rules_for
 from app.schemas import AuditStatus, Claim, ReviewInput
@@ -58,6 +59,15 @@ def create_app(service: AuditService | None = None) -> FastAPI:
                     except ValueError as exc:
                         raise HTTPException(503, str(exc)) from exc
         return current_service
+
+    def get_extract_service() -> AuditService | None:
+        """配置故障在预识别接口返回可手填的业务提示。"""
+        try:
+            return get_service()
+        except HTTPException as exc:
+            if exc.status_code != 503:
+                raise
+            return None
 
     def save_temp(file: UploadFile) -> Path:
         """按 MIME 保存原始格式，并在读取时限制大小。"""
@@ -104,13 +114,22 @@ def create_app(service: AuditService | None = None) -> FastAPI:
             temp_path.unlink(missing_ok=True)
 
     @app.post("/invoices/extract")
-    def extract(file: UploadFile = File(...), audit_service: AuditService = Depends(get_service)) -> dict:
+    def extract(
+        file: UploadFile = File(...), audit_service: AuditService | None = Depends(get_extract_service)
+    ) -> dict:
+        if audit_service is None:
+            return {"invoice": None, "message": UNAVAILABLE_MESSAGE, "reason": "unavailable"}
         temp_path = save_temp(file)
         try:
             result = audit_service.extract(temp_path)
+            reason, message = (
+                failure_message(result)
+                if result.invoice is None else (None, "发票字段已识别，请核对后提交。")
+            )
             return {
                 "invoice": result.invoice.model_dump(mode="json") if result.invoice else None,
-                "message": "发票字段已识别，请核对后提交。" if result.invoice else "暂未识别完整，可继续提交并由复核员核对。",
+                "message": message,
+                "reason": reason,
             }
         finally:
             temp_path.unlink(missing_ok=True)

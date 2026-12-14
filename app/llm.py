@@ -5,8 +5,10 @@ Protocol 让离线测试使用假客户端；更换模型供应商只需实现�
 """
 
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from threading import local
+from time import sleep as real_sleep
 from typing import Protocol
 
 from dotenv import load_dotenv
@@ -37,12 +39,22 @@ class TokenUsage:
 # ---------- Gemini 客户端 ----------
 
 REQUEST_TIMEOUT_SECONDS = 60
+TRANSIENT_CODES = {500, 502, 503, 504}
+
+
+def error_status(exc: Exception) -> int | None:
+    """读取 SDK 或 HTTP 客户端异常携带的状态码。"""
+    code = getattr(exc, "code", None)
+    if type(code) is not int:
+        code = getattr(getattr(exc, "response", None), "status_code", None)
+    return code if type(code) is int else None
 
 
 class GeminiClient:
     """使用 Google 官方 SDK 生成结构化 JSON。"""
 
-    def __init__(self, model: str | None = None) -> None:
+    def __init__(self, model: str | None = None, retry_waits: tuple[float, float] = (2, 5),
+                 sleep: Callable[[float], None] = real_sleep) -> None:
         """读取密钥和模型名，创建 Gemini 客户端。"""
         load_dotenv()
         key = os.getenv("GEMINI_API_KEY")
@@ -54,6 +66,8 @@ class GeminiClient:
         # 同一客户端可供多张单并发使用，每个线程保留自己的最近一次用量。
         self._usage = local()
         self.last_usage = TokenUsage()
+        self.retry_waits = retry_waits
+        self.sleep = sleep
         from google import genai
         from google.genai import types
 
@@ -62,8 +76,8 @@ class GeminiClient:
             http_options=types.HttpOptions(
                 # SDK 的 timeout 单位是毫秒，每次请求最多等待 60 秒。
                 timeout=REQUEST_TIMEOUT_SECONDS * 1000,
-                # 503 等错误最多请求两次，避免 SDK 默认重试让评测久等。
-                retry_options=types.HttpRetryOptions(attempts=2),
+                # 由 generate_json 控制重试，避免 SDK 同时重试 429 或重复计算次数。
+                retry_options=types.HttpRetryOptions(attempts=1),
             ),
         )
 
@@ -75,14 +89,25 @@ class GeminiClient:
         contents = prompt
         if pdf_bytes is not None:
             contents = [prompt, types.Part.from_bytes(data=pdf_bytes, mime_type=mime_type)]
-        response = self._client.models.generate_content(
-            model=self.model,
-            contents=contents,
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                response_schema=schema,
-            ),
-        )
+        self.last_attempts = 0
+        for wait in (0, *self.retry_waits):
+            if self.last_attempts:
+                self.sleep(wait)
+            self.last_attempts += 1
+            try:
+                response = self._client.models.generate_content(
+                    model=self.model,
+                    contents=contents,
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        response_schema=schema,
+                    ),
+                )
+                break
+            except Exception as exc:
+                # 只有服务端 5xx 通常是短暂拥堵；额度、权限和参数错误等待也不会恢复。
+                if error_status(exc) not in TRANSIENT_CODES or self.last_attempts == 3:
+                    raise
         usage = getattr(response, "usage_metadata", None)
         self.last_usage = TokenUsage(
             input_tokens=getattr(usage, "prompt_token_count", None) or 0,
@@ -98,3 +123,11 @@ class GeminiClient:
     @last_usage.setter
     def last_usage(self, value: TokenUsage) -> None:
         self._usage.value = value
+
+    @property
+    def last_attempts(self) -> int:
+        return getattr(self._usage, "attempts", 0)
+
+    @last_attempts.setter
+    def last_attempts(self, value: int) -> None:
+        self._usage.attempts = value

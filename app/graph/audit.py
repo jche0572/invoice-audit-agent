@@ -43,11 +43,13 @@ class CountingClient:
 
     def generate_json(self, prompt: str, schema: type[BaseModel], pdf_bytes: bytes | None = None,
                       mime_type: str = "application/pdf") -> str:
-        self.calls += 1
-        if mime_type == "application/pdf":
-            result = self.client.generate_json(prompt, schema, pdf_bytes=pdf_bytes)
-        else:
-            result = self.client.generate_json(prompt, schema, pdf_bytes=pdf_bytes, mime_type=mime_type)
+        try:
+            if mime_type == "application/pdf":
+                result = self.client.generate_json(prompt, schema, pdf_bytes=pdf_bytes)
+            else:
+                result = self.client.generate_json(prompt, schema, pdf_bytes=pdf_bytes, mime_type=mime_type)
+        finally:
+            self.calls += getattr(self.client, "last_attempts", 1)
         usage = getattr(self.client, "last_usage", None)
         self.input_tokens += getattr(usage, "input_tokens", 0) or 0
         self.output_tokens += getattr(usage, "output_tokens", 0) or 0

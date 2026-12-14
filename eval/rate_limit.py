@@ -58,6 +58,11 @@ class RateLimitedClient:
         """让图节点读取底层客户端最近一次响应的用量。"""
         return getattr(self.client, "last_usage", None)
 
+    @property
+    def last_attempts(self):
+        """让图节点计入底层客户端的重试请求。"""
+        return getattr(self.client, "last_attempts", 1)
+
     def generate_json(self, prompt: str, schema: type[BaseModel], pdf_bytes: bytes | None = None,
                       mime_type: str = "application/pdf") -> str:
         """限速调用模型，429 时等待后重试。"""

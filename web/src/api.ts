@@ -79,6 +79,9 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
       } catch {
         // 非 JSON 错误也用统一提示，避免原始服务信息进入界面。
       }
+      if (path === '/invoices/extract' && typeof detail === 'string' && /[\u3400-\u9fff]/.test(detail)) {
+        throw new Error(detail)
+      }
       if (response.status === 413) throw new Error('单个文件不能超过 10MB')
       if (typeof detail === 'string' && !/[A-Za-z_]{3,}/.test(detail)) throw new Error(detail)
       throw new Error('操作未完成，请检查信息后重试。')
@@ -103,7 +106,7 @@ export const api = {
   extract: (file: File) => {
     const body = new FormData()
     body.append('file', file)
-    return request<{ invoice: Invoice | null; message: string }>('/invoices/extract', {
+    return request<{ invoice: Invoice | null; message: string; reason: 'busy' | 'unavailable' | 'unreadable' | null }>('/invoices/extract', {
       method: 'POST', body,
     })
   },

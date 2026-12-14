@@ -10,13 +10,26 @@ from pydantic import ValidationError
 
 from app.extraction.cache import ExtractionCache
 from app.extraction.pdf_text import read_pdf_text
-from app.llm import LLMClient
+from app.llm import LLMClient, error_status
 from app.schemas import ExtractionResult, Invoice
 
 
 # ---------- 抽取要求 ----------
 
 MAX_ATTEMPTS = 2
+BUSY_MESSAGE = "识别服务繁忙，请稍后点击重新识别；也可以直接提交，由复核员核对。"
+UNAVAILABLE_MESSAGE = "识别服务暂不可用，可继续手动填写提交，由复核员核对。"
+UNREADABLE_MESSAGE = "部分字段无法从图片中读出，请确认照片清晰完整，或手动填写后提交。"
+
+
+def failure_message(result: ExtractionResult) -> tuple[str, str]:
+    """把抽取故障映射为用户可见的类别和业务提示。"""
+    if result.failure == "call":
+        if result.status_code in {500, 502, 503, 504}:
+            return "busy", BUSY_MESSAGE
+        return "unavailable", UNAVAILABLE_MESSAGE
+    return "unreadable", UNREADABLE_MESSAGE
+
 
 PROMPTS = {"v1": """请从发票中提取 Invoice 的九个字段，返回 JSON。
 开票日期统一写成 YYYY-MM-DD。
@@ -76,7 +89,6 @@ def extract_invoice(pdf_path: Path, client: LLMClient, prompt_version: str = "v1
         # SDK 的网络、额度、配置等异常类型各异，统一转成抽取失败结果。
         except Exception as exc:
             # 这类调用故障重试一次通常无用；只对字段校验失败重试。
-            code = getattr(exc, "code", None)
             return ExtractionResult(
                 invoice=None,
                 source=source,
@@ -84,7 +96,7 @@ def extract_invoice(pdf_path: Path, client: LLMClient, prompt_version: str = "v1
                 error=f"模型调用失败：{type(exc).__name__}: {exc}",
                 attempts=attempt,
                 failure="call",
-                status_code=code if type(code) is int else None,
+                status_code=error_status(exc),
             )
         try:
             invoice = Invoice.model_validate_json(response)

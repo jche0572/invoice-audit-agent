@@ -217,3 +217,35 @@ test('识别成功后预填报销金额', async () => {
   })
   await waitFor(() => expect(screen.getByLabelText('报销金额')).toHaveValue(106))
 })
+
+test('服务繁忙时可用同一文件重新识别', async () => {
+  const fetchMock = vi.fn()
+    .mockResolvedValueOnce({ ok: true, json: async () => ({
+      invoice: null, reason: 'busy', message: '识别服务繁忙，请稍后点击重新识别。',
+    }) })
+    .mockResolvedValueOnce({ ok: true, json: async () => ({
+      invoice, reason: null, message: '识别完成',
+    }) })
+  vi.stubGlobal('fetch', fetchMock)
+  render(<SubmitPage employee="张伟" department="市场部" />)
+  const file = new File(['pdf'], 'invoice.pdf', { type: 'application/pdf' })
+  fireEvent.change(document.querySelector('input[type="file"]') as HTMLInputElement, {
+    target: { files: [file] },
+  })
+  fireEvent.click(await screen.findByRole('button', { name: '重新识别' }))
+  await waitFor(() => expect(screen.getByLabelText('报销金额')).toHaveValue(106))
+  expect(fetchMock).toHaveBeenCalledTimes(2)
+  expect((fetchMock.mock.calls[0][1].body as FormData).get('file')).toBe(file)
+  expect((fetchMock.mock.calls[1][1].body as FormData).get('file')).toBe(file)
+})
+
+test('识别接口错误显示服务端中文原因', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => ({
+    ok: false, status: 422, json: async () => ({ detail: '请上传 PDF、JPG 或 PNG 发票' }),
+  })))
+  render(<SubmitPage employee="张伟" department="市场部" />)
+  fireEvent.change(document.querySelector('input[type="file"]') as HTMLInputElement, {
+    target: { files: [new File(['pdf'], 'invoice.pdf', { type: 'application/pdf' })] },
+  })
+  expect(await screen.findByText('请上传 PDF、JPG 或 PNG 发票')).toBeInTheDocument()
+})
