@@ -4,6 +4,7 @@
 """
 
 import json
+from hashlib import sha256
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -12,13 +13,13 @@ import pytest
 from google import genai
 from reportlab.pdfgen import canvas
 
-from app.extraction.extract import extract_invoice
+from app.extraction.extract import PROMPTS, extract_invoice
 from app.extraction.pdf_text import read_pdf_text
 from app.graph.audit import CountingClient
 from app.llm import GeminiClient
 from app.schemas import Claim, ExtractionResult, Invoice, Label
 from data.generate import generate
-from eval import eval_extraction
+from eval import eval_audit, eval_extraction, eval_real
 from eval.eval_extraction import compare_invoice
 
 
@@ -83,6 +84,33 @@ def prepare_eval_data(
 
 
 # ---------- PDF 读取与抽取 ----------
+
+
+def test_prompt_v4_rules_and_legacy_text() -> None:
+    """v4 按发票类型取号码，旧版提示词保持评测时的原文。"""
+    prompt = PROMPTS["v4"]
+    assert "保留 20 位" not in prompt
+    assert "全电发票（数电票）" in prompt and "20 位发票号码" in prompt
+    assert "旧版增值税发票" in prompt and "通常 8 位" in prompt
+    assert "发票代码" in prompt and "10 或 12 位" in prompt
+    assert "不修正" in prompt and "只照抄" in prompt
+    assert "合计」行的金额与税额" in prompt
+    assert {
+        version: sha256(PROMPTS[version].encode("utf-8")).hexdigest()
+        for version in ("v1", "v2", "v3")
+    } == {
+        "v1": "d0fef53d0dfe89c46026194aaf0d3e8cb9251632c91e5218d0e031721a1e57c0",
+        "v2": "f8fc994b917d91115280ad1313f2a4011c71f6e2c9c9ac4090e1662b22362adf",
+        "v3": "ef9659be1df4daa9683a8025a7dfeb8759e6a39a2c10d89bc9b5802e7876e78c",
+    }
+
+
+def test_eval_prompt_options_accept_v4(tmp_path: Path) -> None:
+    """两个评测入口解析 v4 时在创建客户端之前正常结束。"""
+    assert eval_audit.main(["--prompt", "v4", "--n", "0"]) == 1
+    labels = tmp_path / "labels.jsonl"
+    labels.write_text("", encoding="utf-8")
+    assert eval_real.main(["--prompt", "v4", "--labels", str(labels)]) == 1
 
 
 def test_generated_pdf_has_readable_text(generated: tuple[Path, Claim, Label]) -> None:

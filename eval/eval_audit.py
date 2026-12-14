@@ -11,6 +11,7 @@ from statistics import mean
 from typing import Any
 
 from app.extraction.cache import ExtractionCache
+from app.extraction.extract import PROMPTS
 from app.graph.audit import build_graph
 from app.llm import GeminiClient
 from app.schemas import AuditReport, Claim, Decision, Label
@@ -217,7 +218,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model", help="覆盖 .env 中的 GEMINI_MODEL")
     parser.add_argument("--interval", type=float, default=4.0, help="相邻 LLM 调用的最小间隔（秒），默认 4 秒")
     parser.add_argument("--data-dir", type=Path, default=Path(__file__).resolve().parents[1] / "data" / "generated")
-    parser.add_argument("--prompt", choices=["v1", "v2"], default="v1")
+    parser.add_argument("--prompt", choices=tuple(PROMPTS), default="v1")
     parser.add_argument("--resume", type=Path, help="已有逐张 JSONL 结果")
     parser.add_argument("--cache", type=Path, help="启用抽取缓存并指定 SQLite 文件")
     parser.add_argument("--no-crosscheck", action="store_true", help="关闭 P14，便于评测对比")
