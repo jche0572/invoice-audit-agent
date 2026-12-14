@@ -53,6 +53,8 @@ def second_read(invoice, large=None, small="", lower=None, upper="捌佰玖拾�
     ("壹佰零伍元零叁分", Decimal("105.03")),
     ("捌佰玖拾陆元柒角壹分", Decimal("896.71")),
     ("壹元伍角", Decimal("1.50")),
+    ("参佰贰拾壹元叁角玖分", Decimal("321.39")),
+    ("人民币参仟元整", Decimal("3000")),
     ("零元整", Decimal("0")),
     ("壹贰元整", None),
 ])

@@ -57,7 +57,7 @@ class CrosscheckResult:
 
 
 DIGITS = {"零": 0, "壹": 1, "贰": 2, "叁": 3, "肆": 4, "伍": 5,
-          "陆": 6, "柒": 7, "捌": 8, "玖": 9}
+          "陆": 6, "柒": 7, "捌": 8, "玖": 9, "参": 3}
 SMALL_UNITS = {"拾": 10, "佰": 100, "仟": 1000}
 LARGE_UNITS = {"万": 10000, "亿": 100000000}
 
@@ -91,13 +91,14 @@ def uppercase_amount(text: str) -> Decimal | None:
         return Decimal(total)
     cents = 0
     last_unit = 10
-    for number, unit in re.findall(r"([零壹贰叁肆伍陆柒捌玖])([角分])", fraction):
+    # 模型和部分票面会把「叁」写作「参」，角分也按同一数值解析。
+    for number, unit in re.findall(r"([零壹贰叁肆伍陆柒捌玖参])([角分])", fraction):
         rank = 1 if unit == "角" else 2
         if rank <= last_unit and last_unit != 10:
             return None
         cents += DIGITS[number] * (10 if unit == "角" else 1)
         last_unit = rank
-    if re.fullmatch(r"(?:零?[零壹贰叁肆伍陆柒捌玖][角分]){1,2}", fraction) is None:
+    if re.fullmatch(r"(?:零?[零壹贰叁肆伍陆柒捌玖参][角分]){1,2}", fraction) is None:
         return None
     return Decimal(total) + Decimal(cents) / 100
 
