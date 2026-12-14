@@ -85,7 +85,7 @@ short_description: LLM 抽取发票 + 代码核对报销制度 + 人工复核
 
 ## 部署
 
-三种方式任选一种。不管哪种，都需要一个 **Gemini API 密钥**：在 [Google AI Studio](https://aistudio.google.com/apikey) 免费申请，免费额度每天几百次，个人试用足够。
+三种方式任选一种。不管哪种，都需要一个大模型密钥。默认用 **Gemini**：在 [Google AI Studio](https://aistudio.google.com/apikey) 免费申请，免费额度每天几百次，个人试用足够。想用通义千问、豆包等国内模型，见下面的[换用其他大模型](#换用其他大模型)。
 
 ### 方式一：免构建部署（推荐）
 
@@ -162,6 +162,34 @@ npm --prefix web install && npm --prefix web run dev   # 前端，打开 http://
 | `http://localhost:8000/docs` | 接口文档，可以直接在页面上试调用 |
 | `http://localhost:8000/health` | 健康检查 |
 
+### 换用其他大模型
+
+除了 Gemini，也可以接入任何**兼容 OpenAI 接口格式**的服务：通义千问、智谱、豆包（火山方舟）、硅基流动、OpenAI、OpenRouter，以及在自己电脑上跑的 Ollama。只要在 `.env` 里写四行，不用改代码：
+
+```bash
+LLM_PROVIDER=openai
+LLM_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1   # 服务地址，这里以通义千问为例
+LLM_API_KEY=你的密钥                                            # 本地 Ollama 可以留空
+LLM_MODEL=qwen-vl-plus                                          # 模型名
+```
+
+改完重启：`docker compose up -d`。
+
+| 服务商 | 服务地址（`LLM_BASE_URL`） |
+|---|---|
+| 通义千问（阿里云百炼） | `https://dashscope.aliyuncs.com/compatible-mode/v1` |
+| 智谱 | `https://open.bigmodel.cn/api/paas/v4` |
+| 豆包（火山方舟） | `https://ark.cn-beijing.volces.com/api/v3` |
+| 硅基流动 | `https://api.siliconflow.cn/v1` |
+| OpenAI | `https://api.openai.com/v1` |
+| 本机 Ollama（Mac / Windows 上用 Docker 部署时） | `http://host.docker.internal:11434/v1` |
+
+三点要注意：
+
+- **必须选「能看图」的模型**（视觉模型，名字里常带 VL、Vision、V）。这个系统是让模型直接看发票照片，只会读文字的模型认不出图片和扫描件。具体模型名以服务商控制台为准。
+- **准确率要自己测**。README 里的评测数字都是 Gemini 跑出来的；换模型后建议用自己的发票试几张，或者重跑评测（评测脚本同样读这几行配置）。
+- 为了安全，模型只能在 `.env` 里配置，网页上没有设置入口：系统还没有登录功能，放在网页上谁都能改密钥。
+
 部署到 Render、Hugging Face 等云平台的步骤见 [开发者文档](docs/development.md#部署细节)。
 
 ## 效果如何
@@ -192,9 +220,9 @@ npm --prefix web install && npm --prefix web run dev   # 前端，打开 http://
 ```
 
 - **编排**：LangGraph 状态图。转人工时流程在检查点暂停，存进 SQLite，复核员处理后从断点接着走，服务重启也不丢。
-- **读发票**：Gemini（默认 `gemini-3.5-flash-lite`），输出用 Pydantic 校验，格式不对会让模型重试一次。同一张发票的识别结果会缓存，但规则检查每次都重新跑。
+- **读发票**：默认 Gemini（`gemini-3.5-flash-lite`），也可换成任何兼容 OpenAI 接口的视觉模型；输出用 Pydantic 校验，格式不对会让模型重试一次。同一张发票的识别结果会缓存，但规则检查每次都重新跑。
 - **后端**：FastAPI；**前端**：React + TypeScript + Tailwind，构建后由同一个服务提供，只占一个端口。
-- **测试**：后端 278 个、前端 12 个离线测试，不调用真实模型；每次推送由 GitHub Actions 自动运行并打包镜像。
+- **测试**：后端 287 个、前端 17 个离线测试，不调用真实模型；每次推送由 GitHub Actions 自动运行并打包镜像。
 
 各模块的细节见 [开发者文档](docs/development.md)。
 
@@ -221,7 +249,7 @@ npm --prefix web install && npm --prefix web run dev   # 前端，打开 http://
 <details>
 <summary><b>数据存在哪里？</b></summary>
 
-审核记录、复核意见、字段更正和上传的发票原件，都存在容器的 `/app/data/runtime` 里（Docker 部署时是 `invoice_data` 数据卷）。发票图片会发给 Gemini 识别，其他数据都只在你自己的机器上。注意：Render 免费版的在线演示没有持久化存储，重启后记录会清空。
+审核记录、复核意见、字段更正和上传的发票原件，都存在容器的 `/app/data/runtime` 里（Docker 部署时是 `invoice_data` 数据卷）。发票图片会发给你配置的模型服务商识别，其他数据都只在你自己的机器上。注意：Render 免费版的在线演示没有持久化存储，重启后记录会清空。
 </details>
 
 <details>
@@ -233,7 +261,7 @@ npm --prefix web install && npm --prefix web run dev   # 前端，打开 http://
 <details>
 <summary><b>能换成别的模型吗？</b></summary>
 
-在 `.env` 里加 `GEMINI_MODEL=模型名` 就能换成其他 Gemini 模型。换其他厂商的模型，需要实现 `app/llm.py` 里的 `LLMClient` 接口（只有一个 `generate_json` 方法）。换模型后建议重跑一遍评测。
+能。换其他 Gemini 模型，在 `.env` 里加 `GEMINI_MODEL=模型名`；换通义千问、豆包、本地 Ollama 等，见[换用其他大模型](#换用其他大模型)。注意要选能看图的模型，换完建议重跑评测。目前只有 Gemini 有完整的评测数据，其他服务商的接入只做过离线测试。
 </details>
 
 ## 目录结构
@@ -259,6 +287,7 @@ ui/            旧版 Streamlit 页面（保留）
 - [x] P14 关键字段交叉核对、复核更正记录
 - [x] React 前端：先传发票、单据工作台、对照原件复核
 - [x] Docker 多架构镜像自动发布、免构建部署
+- [x] 支持通义千问、豆包、Ollama 等兼容 OpenAI 接口的视觉模型
 - [ ] 提示词 v4 完成全部回归后切为默认
 - [ ] 接入登录鉴权（SSO），按角色控制权限
 - [ ] 支持 OFD / XML 电子发票，收集更多版式的真实发票

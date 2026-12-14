@@ -8,7 +8,7 @@ from time import monotonic, sleep as real_sleep
 
 from pydantic import BaseModel
 
-from app.llm import LLMClient
+from app.llm import LLMClient, error_status
 
 
 # ---------- 批量请求节奏 ----------
@@ -44,6 +44,7 @@ class RateLimitedClient:
         """保存底层客户端和可注入的等待、计时函数。"""
         self.client = client
         self.model = getattr(client, "model", "unknown")
+        self.cache_model = getattr(client, "cache_model", self.model)
         self.interval = interval
         self.sleep = sleep
         self.clock = clock
@@ -86,7 +87,7 @@ class RateLimitedClient:
                 if is_daily_quota_error(exc):
                     self.quota_exhausted = True
                     raise DailyQuotaExceeded(str(exc)) from exc
-                if getattr(exc, "code", None) != 429 or retry == MAX_RATE_LIMIT_RETRIES:
+                if error_status(exc) != 429 or retry == MAX_RATE_LIMIT_RETRIES:
                     raise
                 retry += 1
                 if self.on_retry is not None:

@@ -15,7 +15,7 @@ from typing import Any
 
 from app.extraction.cache import ExtractionCache
 from app.extraction.extract import PROMPTS, extract_invoice
-from app.llm import GeminiClient
+from app.llm import create_client
 from app.schemas import Invoice
 from eval.rate_limit import RateLimitedClient
 
@@ -181,7 +181,7 @@ def main(argv: list[str] | None = None) -> int:
     if not labels:
         print("没有可评测的发票")
         return 1
-    gemini = GeminiClient(model=args.model)
+    gemini = create_client(model=args.model)
     client = RateLimitedClient(gemini, interval=args.interval)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     output_dir = root / "eval/results"

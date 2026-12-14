@@ -347,7 +347,7 @@ def test_eval_empty_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsy
     (data_dir / "claims.jsonl").write_text("", encoding="utf-8")
     (data_dir / "labels.jsonl").write_text("", encoding="utf-8")
     monkeypatch.setattr(eval_extraction, "__file__", str(tmp_path / "eval" / "eval_extraction.py"))
-    monkeypatch.setattr(eval_extraction, "GeminiClient", lambda model=None: SimpleNamespace(model="fake"))
+    monkeypatch.setattr(eval_extraction, "create_client", lambda model=None: SimpleNamespace(model="fake"))
     monkeypatch.setattr(sys, "argv", ["eval_extraction", "--n", "1"])
     assert eval_extraction.main() == 1
     assert "没有可评测的发票" in capsys.readouterr().out
@@ -367,7 +367,7 @@ def test_eval_prints_one_short_error_per_failure(
     (data_dir / "labels.jsonl").write_text(label.model_dump_json() + "\n", encoding="utf-8")
     (tmp_path / "eval").mkdir()
     monkeypatch.setattr(eval_extraction, "__file__", str(tmp_path / "eval" / "eval_extraction.py"))
-    monkeypatch.setattr(eval_extraction, "GeminiClient", lambda model=None: SimpleNamespace(model="fake"))
+    monkeypatch.setattr(eval_extraction, "create_client", lambda model=None: SimpleNamespace(model="fake"))
     monkeypatch.setattr(
         eval_extraction,
         "extract_invoice",
@@ -405,7 +405,7 @@ def test_eval_prints_success_progress(
     (data_dir / "labels.jsonl").write_text(label.model_dump_json() + "\n", encoding="utf-8")
     (tmp_path / "eval").mkdir()
     monkeypatch.setattr(eval_extraction, "__file__", str(tmp_path / "eval" / "eval_extraction.py"))
-    monkeypatch.setattr(eval_extraction, "GeminiClient", lambda model=None: SimpleNamespace(model="fake"))
+    monkeypatch.setattr(eval_extraction, "create_client", lambda model=None: SimpleNamespace(model="fake"))
     monkeypatch.setattr(
         eval_extraction,
         "extract_invoice",
@@ -439,7 +439,7 @@ def test_eval_retries_429_then_succeeds(
     label = prepare_eval_data(generated, tmp_path, monkeypatch, 1)[0]
     client = FakeClient([FakeAPIError(429), label.invoice.model_dump_json()])
     sleeps: list[float] = []
-    monkeypatch.setattr(eval_extraction, "GeminiClient", lambda model=None: client)
+    monkeypatch.setattr(eval_extraction, "create_client", lambda model=None: client)
     monkeypatch.setattr(eval_extraction, "extract_invoice", lambda path, client: extract_invoice(generated[0], client))
     assert eval_extraction.main(["--n", "1", "--interval", "0"], sleep=sleeps.append) == 0
     output = capsys.readouterr().out
@@ -458,7 +458,7 @@ def test_eval_stops_after_three_429s(
     prepare_eval_data(generated, tmp_path, monkeypatch, 1)
     client = FakeClient([FakeAPIError(429) for _ in range(3)])
     sleeps: list[float] = []
-    monkeypatch.setattr(eval_extraction, "GeminiClient", lambda model=None: client)
+    monkeypatch.setattr(eval_extraction, "create_client", lambda model=None: client)
     monkeypatch.setattr(eval_extraction, "extract_invoice", lambda path, client: extract_invoice(generated[0], client))
     assert eval_extraction.main(["--n", "1", "--interval", "0"], sleep=sleeps.append) == 1
     output = capsys.readouterr().out
@@ -481,7 +481,7 @@ def test_eval_accuracy_excludes_call_failures(
     """一张正确、一张调用失败时，准确率按成功的 1 张计算。"""
     labels = prepare_eval_data(generated, tmp_path, monkeypatch, 2)
     client = FakeClient([labels[0].invoice.model_dump_json(), FakeAPIError(503)])
-    monkeypatch.setattr(eval_extraction, "GeminiClient", lambda model=None: client)
+    monkeypatch.setattr(eval_extraction, "create_client", lambda model=None: client)
     monkeypatch.setattr(eval_extraction, "extract_invoice", lambda path, client: extract_invoice(generated[0], client))
     assert eval_extraction.main(["--n", "2", "--interval", "0"], sleep=lambda seconds: None) == 0
     output = capsys.readouterr().out
@@ -503,7 +503,7 @@ def test_eval_counts_validation_failures(
     """两次 JSON 校验失败单列计数，并保存该张发票的原因。"""
     prepare_eval_data(generated, tmp_path, monkeypatch, 1)
     client = FakeClient(["bad", "still bad"])
-    monkeypatch.setattr(eval_extraction, "GeminiClient", lambda model=None: client)
+    monkeypatch.setattr(eval_extraction, "create_client", lambda model=None: client)
     monkeypatch.setattr(eval_extraction, "extract_invoice", lambda path, client: extract_invoice(generated[0], client))
     assert eval_extraction.main(["--n", "1", "--interval", "0"], sleep=lambda seconds: None) == 1
     assert "调用失败 0 张，校验失败 1 张" in capsys.readouterr().out
@@ -536,7 +536,7 @@ def test_eval_waits_only_for_remaining_interval(
         now[0] += 1.5
         return result
 
-    monkeypatch.setattr(eval_extraction, "GeminiClient", lambda model=None: client)
+    monkeypatch.setattr(eval_extraction, "create_client", lambda model=None: client)
     monkeypatch.setattr(eval_extraction, "perf_counter", lambda: now[0])
     monkeypatch.setattr(eval_extraction, "extract_invoice", fake_extract)
     assert eval_extraction.main(["--n", "2", "--interval", "4"], sleep=fake_sleep) == 0

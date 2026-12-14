@@ -54,7 +54,7 @@ def test_submit_list_get_review(api: tuple[TestClient, dict]) -> None:
 
 
 def test_imported_app_health_does_not_create_client(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("app.api.GeminiClient", lambda: (_ for _ in ()).throw(AssertionError("不应读取密钥")))
+    monkeypatch.setattr("app.api.create_client", lambda: (_ for _ in ()).throw(AssertionError("不应读取密钥")))
     assert TestClient(app).get("/health").json() == {"status": "ok"}
 
 
@@ -62,7 +62,7 @@ def test_missing_key_returns_503(monkeypatch: pytest.MonkeyPatch) -> None:
     def missing_key():
         raise ValueError("缺少 GEMINI_API_KEY")
 
-    monkeypatch.setattr("app.api.GeminiClient", missing_key)
+    monkeypatch.setattr("app.api.create_client", missing_key)
     response = TestClient(create_app()).get("/audits")
     assert response.status_code == 503
     assert response.json()["detail"] == "缺少 GEMINI_API_KEY"
@@ -237,7 +237,7 @@ def test_extract_endpoint_failure_reasons(
 
 def test_extract_missing_key_is_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
     """服务尚未配置时预识别仍提供手填提示。"""
-    monkeypatch.setattr("app.api.GeminiClient", lambda: (_ for _ in ()).throw(ValueError("secret key")))
+    monkeypatch.setattr("app.api.create_client", lambda: (_ for _ in ()).throw(ValueError("secret key")))
     response = TestClient(create_app()).post(
         "/invoices/extract", files={"file": ("x.pdf", b"%PDF-fake", "application/pdf")},
     )

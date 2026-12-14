@@ -11,7 +11,7 @@ from pathlib import Path
 from app.extraction.cache import ExtractionCache
 from app.extraction.crosscheck import crosscheck
 from app.extraction.extract import extract_invoice
-from app.llm import GeminiClient
+from app.llm import create_client
 from eval.eval_real import compare_field, read_cases
 from eval.rate_limit import RateLimitedClient
 
@@ -90,7 +90,7 @@ def main(argv: list[str] | None = None) -> int:
     if not labels:
         print("没有可评测的发票")
         return 1
-    client = RateLimitedClient(GeminiClient(model=args.model), interval=args.interval)
+    client = RateLimitedClient(create_client(model=args.model), interval=args.interval)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     output_dir = Path(__file__).resolve().parent / "results"
     case_path = args.resume or output_dir / f"crosscheck_{stamp}.jsonl"

@@ -36,6 +36,7 @@ class CountingClient:
     def __init__(self, client: LLMClient) -> None:
         self.client = client
         self.model = getattr(client, "model", "unknown")
+        self.cache_model = getattr(client, "cache_model", self.model)
         self.calls = 0
         self.input_tokens = 0
         self.output_tokens = 0

@@ -68,7 +68,7 @@ def extract_invoice(pdf_path: Path, client: LLMClient, prompt_version: str = "v1
     if cache is not None:
         key = (
             sha256(pdf_path.read_bytes()).hexdigest(),
-            getattr(client, "model", "unknown"),
+            getattr(client, "cache_model", getattr(client, "model", "unknown")),
             prompt_version,
             sha256(PROMPTS[prompt_version].encode("utf-8")).hexdigest(),
         )

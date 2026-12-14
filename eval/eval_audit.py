@@ -13,7 +13,7 @@ from typing import Any
 from app.extraction.cache import ExtractionCache
 from app.extraction.extract import PROMPTS
 from app.graph.audit import build_graph
-from app.llm import GeminiClient
+from app.llm import create_client
 from app.schemas import AuditReport, Claim, Decision, Label
 from app.tools.duplicate_check import load_history
 from eval.eval_extraction import append_case, load_pairs, print_quota_exhausted, read_cases
@@ -215,7 +215,7 @@ def main(argv: list[str] | None = None) -> int:
     """读取参数、运行完整评测并保存结果。"""
     parser = argparse.ArgumentParser(description="评测完整报销核对图")
     parser.add_argument("--n", type=int, default=20, help="只评测前 n 张发票，默认 20")
-    parser.add_argument("--model", help="覆盖 .env 中的 GEMINI_MODEL")
+    parser.add_argument("--model", help="覆盖当前供应商的模型配置")
     parser.add_argument("--interval", type=float, default=4.0, help="相邻 LLM 调用的最小间隔（秒），默认 4 秒")
     parser.add_argument("--data-dir", type=Path, default=Path(__file__).resolve().parents[1] / "data" / "generated")
     parser.add_argument("--prompt", choices=tuple(PROMPTS), default="v1")
@@ -227,7 +227,7 @@ def main(argv: list[str] | None = None) -> int:
         print("没有可评测的发票")
         return 1
     try:
-        gemini = GeminiClient(model=args.model)
+        gemini = create_client(model=args.model)
     except ValueError as exc:
         print(exc)
         return 1

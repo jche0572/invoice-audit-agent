@@ -64,6 +64,8 @@ pytest                             # 运行测试
 python -c "from dotenv import load_dotenv; load_dotenv(); from google import genai; c = genai.Client(); [print(m.name) for m in c.models.list() if 'flash' in m.name]"
 ```
 
+**换用其他模型**：`app/llm.py` 的 `create_client()` 按 `LLM_PROVIDER` 选择客户端，默认 `gemini`；设为 `openai` 时使用 `OpenAICompatibleClient`，读取 `LLM_BASE_URL`、`LLM_API_KEY`（可空）和 `LLM_MODEL`，调用 `/chat/completions`。图片以 base64 data URL 发送；扫描版 PDF 先用 pdfplumber 把前 2 页渲染成 200 dpi 的 PNG，因为多数兼容接口不收 PDF。输出用 `response_format={"type": "json_object"}`，并把 Pydantic 模型的 JSON Schema 附在提示词末尾（不少服务商不支持严格的 json_schema 模式）。重试策略与 Gemini 相同，只重试 5xx。抽取缓存的键带 `openai:` 前缀，不会和同名的 Gemini 结果混用。接口与评测脚本都通过 `create_client()` 创建客户端，`--model` 覆盖当前服务商的模型名。离线测试见 `tests/test_llm_openai.py`，没有对真实服务商做过联网测试。
+
 生成样本后运行：
 
 ```bash

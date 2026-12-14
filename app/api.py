@@ -16,7 +16,7 @@ from pydantic import BaseModel, ValidationError
 
 from app.assistant import AssistantAnswer, ask_assistant
 from app.extraction.extract import UNAVAILABLE_MESSAGE, failure_message
-from app.llm import GeminiClient
+from app.llm import create_client
 from app.policy_rules import rules_for
 from app.schemas import AuditStatus, Claim, ReviewInput
 from app.service import AuditService
@@ -55,7 +55,7 @@ def create_app(service: AuditService | None = None) -> FastAPI:
             with service_lock:
                 if current_service is None:
                     try:
-                        current_service = AuditService(GeminiClient(), RUNTIME / "audit.db", HISTORY)
+                        current_service = AuditService(create_client(), RUNTIME / "audit.db", HISTORY)
                     except ValueError as exc:
                         raise HTTPException(503, str(exc)) from exc
         return current_service

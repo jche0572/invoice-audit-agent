@@ -12,7 +12,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from app.llm import GeminiClient
+from app.llm import create_client
 from eval.eval_extraction import append_case, print_quota_exhausted, read_cases
 from eval.rate_limit import DailyQuotaExceeded, RateLimitedClient
 
@@ -109,7 +109,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--resume", type=Path, help="已有逐张理由评分 JSONL 结果")
     args = parser.parse_args(argv)
     source = json.loads(args.result.read_text("utf-8"))
-    client = RateLimitedClient(GeminiClient(model=args.model or os.getenv("GEMINI_JUDGE_MODEL")), interval=args.interval)
+    client = RateLimitedClient(create_client(model=args.model or os.getenv("GEMINI_JUDGE_MODEL")), interval=args.interval)
     case_path = args.resume or args.result.with_name(args.result.stem + "_reasons.jsonl")
     result = score_reasons(source["cases"], client, case_path, read_cases(args.resume))
     if result is None:

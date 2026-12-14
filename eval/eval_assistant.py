@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 
 from app.assistant import MAX_STEPS, ask_assistant
-from app.llm import GeminiClient
+from app.llm import create_client
 from app.schemas import ErrorType, Invoice, Judgment, ReviewInput
 from app.service import AuditService
 from data.generate import build_sample, new_invoice_no
@@ -101,7 +101,7 @@ def main() -> None:
     """手动运行时才创建真实模型客户端。"""
     with tempfile.TemporaryDirectory() as directory:
         service, audit_id = seed_service(Path(directory) / "audit.db")
-        service.client = RateLimitedClient(GeminiClient())
+        service.client = RateLimitedClient(create_client())
         output = Path(__file__).resolve().parent / "results" / f"assistant_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
         evaluate_assistant(service, audit_id, QUESTIONS, output)
 
