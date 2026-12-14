@@ -8,6 +8,7 @@ from app.extraction.crosscheck import KeyFields
 from app.llm import TokenUsage
 from app.schemas import AuditStatus, Claim, Invoice, Judgment
 from app.service import AuditService
+from data.generate import chinese_amount
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,7 +33,8 @@ class DemoClient:
                 invoice_no_large=self.invoice.invoice_no,
                 invoice_no_small=self.invoice.invoice_no,
                 total_amount_lowercase=f"{self.invoice.total_amount:.2f}",
-                total_amount_uppercase="壹仟伍佰陆拾贰元陆角贰分",
+                # 用生成器同一换算函数写大写金额，保证与票面一致、不受样例变化影响。
+                total_amount_uppercase=chinese_amount(self.invoice.total_amount),
             ).model_dump_json()
         if schema is Judgment:
             return Judgment(
@@ -44,10 +46,12 @@ class DemoClient:
         raise AssertionError(schema)
 
 
-def seed_demo(db_path: Path, history_path: Path) -> tuple[AuditService, AuditStatus]:
+def seed_demo(
+    db_path: Path, history_path: Path, data_dir: Path = ROOT / "data/generated"
+) -> tuple[AuditService, AuditStatus]:
     """提交一张近期样例；已有同编号记录时直接返回，保证重复运行不插入。"""
-    claims = [json.loads(line) for line in (ROOT / "data/generated/claims.jsonl").read_text().splitlines()]
-    labels = [json.loads(line) for line in (ROOT / "data/generated/labels.jsonl").read_text().splitlines()]
+    claims = [json.loads(line) for line in (data_dir / "claims.jsonl").read_text().splitlines()]
+    labels = [json.loads(line) for line in (data_dir / "labels.jsonl").read_text().splitlines()]
     claim_data = next(row for row in claims if row["claim_id"] == "C0008")
     invoice = Invoice.model_validate(next(row["invoice"] for row in labels if row["claim_id"] == "C0008"))
     claim = Claim.model_validate({**claim_data, "claim_id": CLAIM_ID})
@@ -58,7 +62,7 @@ def seed_demo(db_path: Path, history_path: Path) -> tuple[AuditService, AuditSta
 
     # 样例 PDF 有文字层；演示时模拟扫描件，才能走 P14 的独立二次读取。
     with patch("app.extraction.extract.read_pdf_text", return_value=""):
-        audit = service.submit(claim, ROOT / "data/generated" / claim.invoice_file)
+        audit = service.submit(claim, data_dir / claim.invoice_file)
     if audit.status != "pending_review" or audit.pending.crosscheck["invoice_no"]["consistent"] is not False:
         raise RuntimeError("演示单据未进入 P14 人工复核")
     return service, audit
