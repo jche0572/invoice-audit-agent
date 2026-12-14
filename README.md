@@ -203,7 +203,7 @@ npm --prefix web install && npm --prefix web run dev   # 前端，打开 http://
 <details>
 <summary><b>没有 Gemini 密钥能用吗？</b></summary>
 
-网页能打开，但读不了发票。密钥在 Google AI Studio 免费申请。没有密钥也可以跑全部离线测试（`pytest`），测试里用的是模拟模型。
+现在还不行：没有密钥时网页能打开，但提交、查看单据都会提示缺少密钥。密钥在 Google AI Studio 免费申请。没有密钥也可以跑全部离线测试（`pytest`），测试里用的是模拟模型。
 </details>
 
 <details>

@@ -10,6 +10,9 @@ services:
       - "${PORT:-8000}:8000"
     # .env 里只需要一行 GEMINI_API_KEY=你的密钥
     env_file: .env
+    # 容器内部固定监听 8000；.env 里的 PORT 只用来改上面的本机端口，不能传进容器。
+    environment:
+      PORT: "8000"
     # 审核记录、复核意见、上传的发票原件都存在这个卷里，升级或重启容器不会丢。
     volumes:
       - invoice_data:/app/data/runtime
