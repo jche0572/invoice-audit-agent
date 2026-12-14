@@ -1,4 +1,6 @@
 // 界面文案集中映射内部字段、状态、制度和助手工具名称。
+import type { Report } from './api'
+
 export const decisions: Record<string, string> = {
   approve: '通过', reject: '驳回', human_review: '待人工复核',
 }
@@ -40,6 +42,14 @@ export const policies: Record<string, string> = {
   P13: '发票内容核对',
   P14: '关键字段核对不一致',
 }
+export const reviewReasons: Record<string, string> = {
+  P07: '打车费超过单张标准，需要补充行程说明',
+  P10: '费用类别和发票内容对不上',
+  P11: '报销金额较大，需要财务确认',
+  P12: '填写的发票号码和发票上的不一致',
+  P13: '发票上有需要核实的备注文字',
+  P14: '发票上的号码或金额没能确认读对',
+}
 export const toolLabels: Record<string, string> = {
   get_report: '查本单报告',
   employee_history: '查员工历史',
@@ -48,3 +58,9 @@ export const toolLabels: Record<string, string> = {
 }
 export const displayDecision = (value?: string | null) => decisions[value || ''] || '待确认'
 export const displayStatus = (value?: string | null) => statuses[value || ''] || '待确认'
+
+export function reviewReasonTexts(report: Report): string[] {
+  return [...new Set(report.findings
+    .filter(finding => finding.decision === 'human_review')
+    .map(finding => reviewReasons[finding.policy] || '需要财务对照发票原件确认'))]
+}

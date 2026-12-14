@@ -3,7 +3,8 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { api, type Audit } from './api'
-import { decisions, displayDecision, fields, policies, statuses } from './labels'
+import { ReportDetails } from './components'
+import { decisions, displayDecision, fields, policies, reviewReasonTexts, statuses } from './labels'
 import { ReviewPage } from './pages/ReviewPage'
 import { SubmitPage } from './pages/SubmitPage'
 
@@ -65,15 +66,19 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-function mockFetch(current: Audit = audit, pending: Audit[] = [audit]) {
+function mockFetch(
+  current: Audit = audit,
+  pending: Audit[] = [audit],
+  contentType = 'image/png',
+) {
   const calls: { url: string; options?: RequestInit }[] = []
   vi.stubGlobal('fetch', vi.fn(async (url: string, options?: RequestInit) => {
     calls.push({ url, options })
     if (url === '/audits/a1/invoice') {
       return {
         ok: true,
-        headers: new Headers({ 'content-type': 'image/png' }),
-        blob: async () => new Blob(['image'], { type: 'image/png' }),
+        headers: new Headers({ 'content-type': contentType }),
+        blob: async () => new Blob(['invoice'], { type: contentType }),
       }
     }
     const data = url === '/audits/a1' ? current
@@ -132,6 +137,100 @@ test('复核页显示不一致读数并记录采纳值', async () => {
     call.url === '/audits/a1/corrections')!.options?.body as string)).toMatchObject({
     field: 'invoice_no', corrected_value: '87654321', reviewer: '王芳',
   })
+})
+
+test('结论卡只列出需人工复核的去重业务原因', async () => {
+  const reviewReason = '详细复核理由包含多处发票号码 12345678901234567890'
+  const current = {
+    ...audit,
+    pending: {
+      ...report,
+      review_reason: reviewReason,
+      findings: [
+        { policy: 'P12', decision: 'human_review', message: '票号不一致' },
+        { policy: 'P14', decision: 'human_review', message: '关键字段不一致' },
+        { policy: 'P14', decision: 'human_review', message: '另一字段不一致' },
+        { policy: 'P01', decision: 'reject', message: '超出提交期限' },
+      ],
+    },
+  }
+  mockFetch(current)
+  renderReview()
+  const verdict = (await screen.findByText('系统建议结论')).closest('section')!
+  const reasonLine = verdict.querySelector('.notice')
+  expect(reasonLine).toHaveTextContent(
+    '转人工原因：填写的发票号码和发票上的不一致；发票上的号码或金额没能确认读对',
+  )
+  expect(reasonLine).not.toHaveTextContent(/P12|P14|发票号码核对|关键字段核对不一致/)
+  expect(reasonLine).not.toHaveTextContent(reviewReason)
+  render(<ReportDetails report={current.pending} />)
+  const detailReason = document.querySelector('.detail > p:nth-of-type(2)')
+  expect(detailReason).toHaveTextContent(
+    '转人工原因：填写的发票号码和发票上的不一致；发票上的号码或金额没能确认读对',
+  )
+  expect(detailReason).not.toHaveTextContent(/P12|P14/)
+  expect(screen.queryByText(reviewReason)).not.toBeInTheDocument()
+})
+
+test('未知人工复核制度只显示一次通用原因', () => {
+  expect(reviewReasonTexts({
+    ...report,
+    findings: [
+      { policy: 'P01', decision: 'human_review', message: '待核对' },
+      { policy: 'P02', decision: 'human_review', message: '待核对' },
+    ],
+  })).toEqual(['需要财务对照发票原件确认'])
+})
+
+test('没有人工复核发现时保留原复核理由', async () => {
+  const reviewReason = '请人工核对原件'
+  mockFetch({
+    ...audit,
+    pending: { ...report, findings: [], review_reason: reviewReason },
+  })
+  renderReview()
+  const verdict = (await screen.findByText('系统建议结论')).closest('section')!
+  expect(verdict).toHaveTextContent(`需人工复核：${reviewReason}`)
+})
+
+test('提交后用业务原因提示员工，缺少人工复核发现时保留原理由', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => ({
+    ok: true, json: async () => ({ invoice, message: '识别完成' }),
+  })))
+  const submit = vi.spyOn(api, 'submit').mockResolvedValue({
+    ...audit,
+    pending: {
+      ...report,
+      review_reason: '详细理由包含发票号码 12345678901234567890',
+      findings: [
+        { policy: 'P12', decision: 'human_review', message: '号码不一致' },
+        { policy: 'P14', decision: 'human_review', message: '金额待核对' },
+      ],
+    },
+  })
+  render(<SubmitPage employee="张伟" department="市场部" />)
+  fireEvent.change(document.querySelector('input[type="file"]') as HTMLInputElement, {
+    target: { files: [new File(['pdf'], 'invoice.pdf', { type: 'application/pdf' })] },
+  })
+  await screen.findByText('识别完成')
+  fireEvent.click(screen.getByRole('button', { name: '提交审核' }))
+  const notice = await screen.findByText(/已转人工复核：/)
+  expect(notice).toHaveTextContent(
+    '已转人工复核：填写的发票号码和发票上的不一致；发票上的号码或金额没能确认读对',
+  )
+  expect(notice).not.toHaveTextContent(/P12|P14|12345678901234567890/)
+
+  submit.mockResolvedValue({
+    ...audit,
+    pending: { ...report, findings: [], review_reason: '请人工核对原件' },
+  })
+  fireEvent.click(screen.getByRole('button', { name: '提交下一张' }))
+  fireEvent.change(document.querySelector('input[type="file"]') as HTMLInputElement, {
+    target: { files: [new File(['pdf'], 'invoice.pdf', { type: 'application/pdf' })] },
+  })
+  await screen.findByText('识别完成')
+  fireEvent.click(screen.getByRole('button', { name: '提交审核' }))
+  expect(await screen.findByText('已转人工复核：请人工核对原件')).toBeInTheDocument()
 })
 
 test('复核页显示 13% 税率，编辑时提交接口小数', async () => {
@@ -204,6 +303,17 @@ test('原件查看器只发 GET 而不发 HEAD', async () => {
   await screen.findByAltText('发票原件')
   expect(calls.filter(call => call.url === '/audits/a1/invoice')).toHaveLength(1)
   expect(calls.some(call => call.options?.method === 'HEAD')).toBe(false)
+})
+
+test('PDF 默认适应宽度，缩放后可恢复适应宽度', async () => {
+  mockFetch(audit, [audit], 'application/pdf')
+  renderReview()
+  const viewer = await screen.findByTitle('发票原件')
+  expect(viewer).toHaveAttribute('src', 'blob:invoice#page=1&view=FitH')
+  fireEvent.click(screen.getByRole('button', { name: '放大' }))
+  expect(screen.getByTitle('发票原件')).toHaveAttribute('src', 'blob:invoice#page=1&zoom=120')
+  fireEvent.click(screen.getByRole('button', { name: '适应宽度' }))
+  expect(screen.getByTitle('发票原件')).toHaveAttribute('src', 'blob:invoice#page=1&view=FitH')
 })
 
 test('识别成功后预填报销金额', async () => {

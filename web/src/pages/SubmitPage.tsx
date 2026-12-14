@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { UploadCloud } from 'lucide-react'
 import { api, type Audit, type Invoice } from '../api'
 import { Badge, ErrorBox, reportOf } from '../components'
-import { fields } from '../labels'
+import { fields, reviewReasonTexts } from '../labels'
 import { formatAmount, formatField, isAmountField } from '../format'
 
 export function SubmitPage({ employee, department }: { employee: string; department: string }) {
@@ -24,6 +24,8 @@ export function SubmitPage({ employee, department }: { employee: string; departm
   const [claimId, setClaimId] = useState(() => `BX${Date.now()}`)
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<Audit | null>(null)
+  const resultReport = result ? reportOf(result) : null
+  const plainReasons = resultReport ? reviewReasonTexts(resultReport) : []
 
   async function choose(next: File | null) {
     if (!next) return
@@ -237,8 +239,11 @@ export function SubmitPage({ employee, department }: { employee: string; departm
           </div>
           <p>{reportOf(result)?.summary}</p>
           <ul>{reportOf(result)?.reasons.map((reason, index) => <li key={index}>{reason}</li>)}</ul>
-          {reportOf(result)?.needs_review && (
-            <p className="notice">已转人工复核：{reportOf(result)?.review_reason}</p>
+          {resultReport?.needs_review && (
+            <p className="notice">
+              已转人工复核：{plainReasons.length
+                ? plainReasons.join('；') : resultReport.review_reason}
+            </p>
           )}
           <button
             className="button secondary"

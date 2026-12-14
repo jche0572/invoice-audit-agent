@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api, type Audit } from '../api'
 import { Badge, Empty, ErrorBox, Loading, reportOf } from '../components'
+import { reviewReasonTexts } from '../labels'
 import { AssistantPanel } from '../review/AssistantPanel'
 import { CrosscheckCard } from '../review/CrosscheckCard'
 import { DecisionBar } from '../review/DecisionBar'
@@ -43,6 +44,7 @@ export function ReviewPage({ reviewer }: { reviewer: string }) {
 
   const index = pending.findIndex(row => row.audit_id === auditId)
   const report = audit ? reportOf(audit) : null
+  const plainReasons = report ? reviewReasonTexts(report) : []
   const selfReview = audit?.employee === reviewer
   // 服务端状态是最终依据；旧列表中残留的单据也不能继续操作。
   const canReview = audit?.status === 'pending_review' && index >= 0
@@ -130,7 +132,11 @@ export function ReviewPage({ reviewer }: { reviewer: string }) {
               <h2>系统建议结论</h2>
               <p><Badge value={report.decision} /></p>
               <p>{report.summary}</p>
-              {report.review_reason && <p className="notice">需人工复核：{report.review_reason}</p>}
+              {plainReasons.length ? (
+                <p className="notice">转人工原因：{plainReasons.join('；')}</p>
+              ) : report.review_reason && (
+                <p className="notice">需人工复核：{report.review_reason}</p>
+              )}
             </section>
             {audit.status === 'done' && (
               <section className="card">

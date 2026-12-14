@@ -1,6 +1,6 @@
 // 共用组件展示状态、报告、加载反馈和空数据提示。
 import type { Audit, Report } from './api'
-import { displayDecision, displayStatus, fields, policies } from './labels'
+import { displayDecision, displayStatus, fields, policies, reviewReasonTexts } from './labels'
 import { formatField, isAmountField } from './format'
 
 export function Badge({ value }: { value?: string | null }) {
@@ -33,12 +33,15 @@ export function Empty({ text }: { text: string }) {
 export const reportOf = (audit: Audit): Report | null => audit.pending || audit.report
 
 export function ReportDetails({ report }: { report: Report }) {
+  const plainReasons = reviewReasonTexts(report)
   return (
     <div className="detail">
       <p>{report.summary}</p>
       <p>
         <Badge value={report.decision} />
-        {report.review_reason && `　${report.review_reason}`}
+        {plainReasons.length
+          ? `　转人工原因：${plainReasons.join('；')}`
+          : report.review_reason && `　${report.review_reason}`}
       </p>
       <h3>审核理由</h3>
       <ul>{report.reasons.map((reason, index) => <li key={index}>{reason}</li>)}</ul>

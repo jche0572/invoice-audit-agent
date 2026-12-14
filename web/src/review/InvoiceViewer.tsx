@@ -10,6 +10,8 @@ export function InvoiceViewer({ id }: { id: string }) {
   const [viewerRatio, setViewerRatio] = useState(1)
   const [viewerWidth, setViewerWidth] = useState(0)
   const body = useRef<HTMLDivElement>(null)
+  const pdfSource = `${source}#page=1&${zoom === 1
+    ? 'view=FitH' : `zoom=${Math.round(zoom * 100)}`}`
 
   useEffect(() => {
     if (!body.current || typeof ResizeObserver === 'undefined') return
@@ -94,8 +96,9 @@ export function InvoiceViewer({ id }: { id: string }) {
           />
         ) : (
           <iframe
+            key={pdfSource}
             title="发票原件"
-            src={`${source}#zoom=${Math.round(zoom * 100)}&page=1`}
+            src={pdfSource}
             style={{
               transform: `rotate(${rotation}deg) scale(${rotation % 180
                 ? Math.min(1, viewerRatio) : 1})`,
