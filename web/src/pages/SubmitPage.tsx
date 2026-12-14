@@ -1,13 +1,15 @@
 // 提交页先识别发票字段，再让员工补充报销信息并查看审核结果。
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { UploadCloud } from 'lucide-react'
 import { api, type Audit, type Invoice } from '../api'
-import { Badge, ErrorBox, reportOf } from '../components'
-import { fields, reviewReasonTexts } from '../labels'
+import { EmployeeResult, ErrorBox, reportOf } from '../components'
+import { fields } from '../labels'
 import { formatAmount, formatField, isAmountField } from '../format'
 
 export function SubmitPage({ employee, department }: { employee: string; department: string }) {
+  const fileInput = useRef<HTMLInputElement>(null)
   const [file, setFile] = useState<File | null>(null)
+  const [previewUrl, setPreviewUrl] = useState('')
   const [invoice, setInvoice] = useState<Invoice | null>(null)
   const [recognizing, setRecognizing] = useState(false)
   const [message, setMessage] = useState('')
@@ -25,7 +27,16 @@ export function SubmitPage({ employee, department }: { employee: string; departm
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<Audit | null>(null)
   const resultReport = result ? reportOf(result) : null
-  const plainReasons = resultReport ? reviewReasonTexts(resultReport) : []
+
+  useEffect(() => {
+    if (!file) {
+      setPreviewUrl('')
+      return
+    }
+    const url = URL.createObjectURL(file)
+    setPreviewUrl(url)
+    return () => URL.revokeObjectURL(url)
+  }, [file])
 
   async function choose(next: File | null) {
     if (!next) return
@@ -34,6 +45,7 @@ export function SubmitPage({ employee, department }: { employee: string; departm
     setReason(null)
     setInvoice(null)
     setResult(null)
+    setFile(null)
     if (!['application/pdf', 'image/jpeg', 'image/png'].includes(next.type)) {
       setError('请上传 PDF、JPG 或 PNG 发票。')
       return
@@ -92,6 +104,8 @@ export function SubmitPage({ employee, department }: { employee: string; departm
         nights: category === '住宿' ? Number(nights) || null : null,
       }, file)
       setResult(audit)
+      // 提交成功后立即换新编号，直接换发票再提交也不会重复使用同一编号。
+      setClaimId(`BX${Date.now()}`)
     } catch (caught) {
       setError((caught as Error).message)
     } finally {
@@ -112,44 +126,74 @@ export function SubmitPage({ employee, department }: { employee: string; departm
       <form onSubmit={submit}>
         <section className="card">
           <h2>01　上传发票</h2>
-          <label
-            className={`drop ${drag ? 'drag' : ''}`}
-            onDragOver={event => { event.preventDefault(); setDrag(true) }}
-            onDragLeave={() => setDrag(false)}
-            onDrop={event => {
-              event.preventDefault()
-              setDrag(false)
-              void choose(event.dataTransfer.files[0])
+          <input
+            ref={fileInput}
+            id="invoice-file"
+            className="invoice-input"
+            type="file"
+            accept="application/pdf,image/jpeg,image/png"
+            onChange={event => {
+              const next = event.target.files?.[0] || null
+              event.target.value = ''
+              void choose(next)
             }}
-          >
-            <UploadCloud size={27} />
-            <div>{file ? file.name : '拖拽到这里，或点击选择文件'}</div>
-            <p className="muted">PDF、JPG、PNG · 单文件不超过 10MB</p>
-            <input
-              type="file"
-              accept="application/pdf,image/jpeg,image/png"
-              onChange={event => void choose(event.target.files?.[0] || null)}
-            />
-          </label>
-          {recognizing && <p className="notice" role="status">正在识别发票字段…</p>}
-          {message && <p className="notice">{message}{reason === 'busy' && file && (
-            <button type="button" disabled={recognizing} onClick={() => void recognize(file)}>重新识别</button>
-          )}</p>}
-          {invoice && (
-            <>
-              <h3>识别出的发票字段</h3>
-              <div className="values">
-                {Object.entries(fields).map(([key, label]) => (
-                  <div className="value" key={key}>
-                    <label>{label}</label>
-                    <strong className={key === 'invoice_no' ? 'mono' : isAmountField(key) ? 'money' : ''}>
-                      {formatField(key, invoice[key as keyof Invoice])}
-                    </strong>
+          />
+          <div className={file ? 'invoice-layout' : ''}>
+            <div>
+              {file ? (
+                <>
+                  <div className="spread invoice-file">
+                    <span>{file.name}</span>
+                    <button className="button secondary small" type="button" onClick={() => fileInput.current?.click()}>
+                      更换发票
+                    </button>
                   </div>
-                ))}
-              </div>
-            </>
-          )}
+                  {previewUrl && (file.type === 'application/pdf' ? (
+                    <iframe title="发票预览" src={`${previewUrl}#page=1&view=FitH&toolbar=0`} />
+                  ) : (
+                    <img src={previewUrl} alt="发票预览" />
+                  ))}
+                </>
+              ) : (
+                <label
+                  htmlFor="invoice-file"
+                  className={`drop ${drag ? 'drag' : ''}`}
+                  onDragOver={event => { event.preventDefault(); setDrag(true) }}
+                  onDragLeave={() => setDrag(false)}
+                  onDrop={event => {
+                    event.preventDefault()
+                    setDrag(false)
+                    void choose(event.dataTransfer.files[0])
+                  }}
+                >
+                  <UploadCloud size={27} />
+                  <span>拖拽到这里，或点击选择文件</span>
+                  <span className="muted">PDF、JPG、PNG · 单文件不超过 10MB</span>
+                </label>
+              )}
+            </div>
+            <div>
+              {recognizing && <p className="notice" role="status">正在识别发票字段…</p>}
+              {message && <p className="notice">{message}{reason === 'busy' && file && (
+                <button type="button" disabled={recognizing} onClick={() => void recognize(file)}>重新识别</button>
+              )}</p>}
+              {invoice && (
+                <>
+                  <h3>识别出的发票字段</h3>
+                  <div className="values">
+                    {Object.entries(fields).map(([key, label]) => (
+                      <div className="value" key={key}>
+                        <label>{label}</label>
+                        <strong className={key === 'invoice_no' ? 'mono' : isAmountField(key) ? 'money' : ''}>
+                          {formatField(key, invoice[key as keyof Invoice])}
+                        </strong>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
         </section>
         <section className="card">
           <h2>02　补充报销信息</h2>
@@ -233,18 +277,8 @@ export function SubmitPage({ employee, department }: { employee: string; departm
       </form>
       {result && (
         <section className="card">
-          <div className="spread">
-            <h2>审核结果 · {result.claim_id}</h2>
-            <Badge value={reportOf(result)?.decision} />
-          </div>
-          <p>{reportOf(result)?.summary}</p>
-          <ul>{reportOf(result)?.reasons.map((reason, index) => <li key={index}>{reason}</li>)}</ul>
-          {resultReport?.needs_review && (
-            <p className="notice">
-              已转人工复核：{plainReasons.length
-                ? plainReasons.join('；') : resultReport.review_reason}
-            </p>
-          )}
+          <h2>审核结果 · {result.claim_id}</h2>
+          {resultReport && <EmployeeResult report={resultReport} />}
           <button
             className="button secondary"
             onClick={() => {

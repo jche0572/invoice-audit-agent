@@ -1,10 +1,10 @@
 // 前端离线测试覆盖中文文案、提交、复核、已完成只读状态和原件请求。
-import { afterEach, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { api, type Audit } from './api'
 import { ReportDetails } from './components'
-import { decisions, displayDecision, fields, policies, reviewReasonTexts, statuses } from './labels'
+import { decisions, displayDecision, employeeReasons, fields, policies, reviewReasonTexts, statuses } from './labels'
 import { ReviewPage } from './pages/ReviewPage'
 import { SubmitPage } from './pages/SubmitPage'
 
@@ -60,6 +60,13 @@ const audit = {
   report: null,
 }
 
+beforeEach(() => {
+  vi.stubGlobal('URL', class extends URL {
+    static createObjectURL = vi.fn(() => 'blob:invoice')
+    static revokeObjectURL = vi.fn()
+  })
+})
+
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
@@ -86,10 +93,6 @@ function mockFetch(
         : url === '/corrections' ? [] : { id: 1 }
     return { ok: true, json: async () => data }
   }))
-  vi.stubGlobal('URL', class extends URL {
-    static createObjectURL = vi.fn(() => 'blob:invoice')
-    static revokeObjectURL = vi.fn()
-  })
   return calls
 }
 
@@ -164,11 +167,12 @@ test('结论卡只列出需人工复核的去重业务原因', async () => {
   expect(reasonLine).not.toHaveTextContent(/P12|P14|发票号码核对|关键字段核对不一致/)
   expect(reasonLine).not.toHaveTextContent(reviewReason)
   render(<ReportDetails report={current.pending} />)
-  const detailReason = document.querySelector('.detail > p:nth-of-type(2)')
-  expect(detailReason).toHaveTextContent(
-    '转人工原因：填写的发票号码和发票上的不一致；发票上的号码或金额没能确认读对',
+  const employeeResult = document.querySelector('.employee-result')!
+  expect(employeeResult.querySelectorAll('li')).toHaveLength(3)
+  expect(employeeResult.querySelector('ul')).toHaveTextContent(
+    '填写的发票号码和发票上的不一致发票上的号码或金额没能确认读对超出提交期限',
   )
-  expect(detailReason).not.toHaveTextContent(/P12|P14/)
+  expect(employeeResult).not.toHaveTextContent(/P12|P14/)
   expect(screen.queryByText(reviewReason)).not.toBeInTheDocument()
 })
 
@@ -214,11 +218,12 @@ test('提交后用业务原因提示员工，缺少人工复核发现时保留�
   })
   await screen.findByText('识别完成')
   fireEvent.click(screen.getByRole('button', { name: '提交审核' }))
-  const notice = await screen.findByText(/已转人工复核：/)
-  expect(notice).toHaveTextContent(
-    '已转人工复核：填写的发票号码和发票上的不一致；发票上的号码或金额没能确认读对',
+  expect(await screen.findByText('已转财务复核，原因如下：')).toBeInTheDocument()
+  const resultCard = screen.getByText('审核结果 · BX1').closest('section')!
+  expect(resultCard.querySelector('ul')).toHaveTextContent(
+    '填写的发票号码和发票上的不一致发票上的号码或金额没能确认读对',
   )
-  expect(notice).not.toHaveTextContent(/P12|P14|12345678901234567890/)
+  expect(resultCard).not.toHaveTextContent(/P12|P14|12345678901234567890/)
 
   submit.mockResolvedValue({
     ...audit,
@@ -230,7 +235,82 @@ test('提交后用业务原因提示员工，缺少人工复核发现时保留�
   })
   await screen.findByText('识别完成')
   fireEvent.click(screen.getByRole('button', { name: '提交审核' }))
-  expect(await screen.findByText('已转人工复核：请人工核对原件')).toBeInTheDocument()
+  expect(await screen.findByText('请人工核对原件')).toBeInTheDocument()
+})
+
+test('员工拒绝结果只显示简短原因，制度全文收在折叠区', () => {
+  const rejected = {
+    ...report,
+    decision: 'reject',
+    summary: '模型撰写的长结论',
+    reasons: ['P01 报销时限：完整条款'],
+    findings: [
+      { policy: 'P01', decision: 'reject', message: '开票至提交相隔 3838 天，超过 90 天时限' },
+      { policy: 'P08', decision: 'reject', message: '办公用品金额超过单张标准' },
+    ],
+    policy_texts: {
+      P01: 'P01 报销时限：发票开票日期距报销提交日期不得超过 90 天，超期不予报销。',
+      P08: 'P08 办公用品标准：办公用品单张发票不得超过限额。',
+    },
+  }
+  render(<ReportDetails report={rejected} />)
+  const result = document.querySelector('.employee-result')!
+  expect(result).toHaveTextContent('未通过，原因如下：')
+  expect(result.querySelectorAll('li')).toHaveLength(2)
+  expect(result.querySelector('ul')).toHaveTextContent('开票至提交相隔 3838 天，超过 90 天时限')
+  expect(result.querySelector('ul')).toHaveTextContent('办公用品金额超过单张标准')
+  expect(result.querySelector('ul')).not.toHaveTextContent('发票开票日期距报销提交日期')
+  expect(result).not.toHaveTextContent(/P01|P08|模型撰写的长结论/)
+  const details = screen.getByText('查看相关报销制度').closest('details')!
+  expect(details).not.toHaveAttribute('open')
+  expect(details).toHaveTextContent('提交期限：发票开票日期距报销提交日期不得超过 90 天')
+  expect(details).toHaveTextContent('办公用品标准：办公用品单张发票不得超过限额')
+})
+
+test('员工人工复核结果使用制度对应的业务原因并去重', () => {
+  const pending = {
+    ...report,
+    findings: [
+      { policy: 'P12', decision: 'human_review', message: 'P12 原始发现' },
+      { policy: 'P14', decision: 'human_review', message: 'P14 原始发现' },
+      { policy: 'P14', decision: 'human_review', message: '另一条原始发现' },
+    ],
+    policy_texts: { P12: 'P12 发票号码核对：票号应一致', P14: '核对发票原件' },
+  }
+  expect(employeeReasons(pending)).toEqual([
+    '填写的发票号码和发票上的不一致',
+    '发票上的号码或金额没能确认读对',
+  ])
+  render(<ReportDetails report={pending} />)
+  const result = document.querySelector('.employee-result')!
+  expect(result).toHaveTextContent('已转财务复核，原因如下：')
+  expect(result.querySelectorAll('li')).toHaveLength(2)
+  expect(result.querySelector('ul')).not.toHaveTextContent(/P12|P14|原始发现/)
+  expect(result).not.toHaveTextContent(/P12|P14/)
+})
+
+test('员工通过结果不显示原因列表，财务意见保留', () => {
+  render(<ReportDetails report={{
+    ...report,
+    decision: 'approve',
+    findings: [],
+    review: {
+      reviewer: '王芳', decision: 'approve', comment: '核对原件后通过',
+      reviewed_at: '2026-10-02T00:00:00Z',
+    },
+  }} />)
+  const result = document.querySelector('.employee-result')!
+  expect(result).toHaveTextContent('审核通过。')
+  expect(result.querySelector('ul')).toBeNull()
+  expect(result.querySelector('details')).toBeNull()
+  expect(result).toHaveTextContent('财务复核意见：核对原件后通过')
+})
+
+test('审核员检查发现仍显示制度编号', async () => {
+  mockFetch()
+  renderReview()
+  const findings = (await screen.findByText('检查发现')).closest('section')!
+  expect(findings).toHaveTextContent('P14 · 关键字段核对不一致')
 })
 
 test('复核页显示 13% 税率，编辑时提交接口小数', async () => {
@@ -326,6 +406,35 @@ test('识别成功后预填报销金额', async () => {
     target: { files: [new File(['pdf'], 'invoice.pdf', { type: 'application/pdf' })] },
   })
   await waitFor(() => expect(screen.getByLabelText('报销金额')).toHaveValue(106))
+})
+
+test('选择图片后显示本地发票预览并在更换时释放旧地址', async () => {
+  vi.spyOn(api, 'extract').mockResolvedValue({ invoice, message: '识别完成', reason: null })
+  render(<SubmitPage employee="张伟" department="市场部" />)
+  const picker = document.querySelector('input[type="file"]') as HTMLInputElement
+  fireEvent.change(picker, {
+    target: { files: [new File(['image'], 'invoice.png', { type: 'image/png' })] },
+  })
+  expect(await screen.findByAltText('发票预览')).toHaveAttribute('src', 'blob:invoice')
+  const pickerClick = vi.spyOn(picker, 'click')
+  fireEvent.click(screen.getByRole('button', { name: '更换发票' }))
+  expect(pickerClick).toHaveBeenCalledOnce()
+  fireEvent.change(picker, {
+    target: { files: [new File(['pdf'], 'next.pdf', { type: 'application/pdf' })] },
+  })
+  expect(await screen.findByTitle('发票预览')).toBeInTheDocument()
+  expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:invoice')
+})
+
+test('选择 PDF 后预览首页并适应宽度', async () => {
+  vi.spyOn(api, 'extract').mockResolvedValue({ invoice, message: '识别完成', reason: null })
+  render(<SubmitPage employee="张伟" department="市场部" />)
+  fireEvent.change(document.querySelector('input[type="file"]') as HTMLInputElement, {
+    target: { files: [new File(['pdf'], 'invoice.pdf', { type: 'application/pdf' })] },
+  })
+  expect(await screen.findByTitle('发票预览')).toHaveAttribute(
+    'src', 'blob:invoice#page=1&view=FitH&toolbar=0',
+  )
 })
 
 test('服务繁忙时可用同一文件重新识别', async () => {

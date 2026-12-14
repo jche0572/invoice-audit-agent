@@ -1,6 +1,6 @@
 // 共用组件展示状态、报告、加载反馈和空数据提示。
 import type { Audit, Report } from './api'
-import { displayDecision, displayStatus, fields, policies, reviewReasonTexts } from './labels'
+import { displayDecision, displayStatus, employeeReasons, fields, policies } from './labels'
 import { formatField, isAmountField } from './format'
 
 export function Badge({ value }: { value?: string | null }) {
@@ -32,25 +32,44 @@ export function Empty({ text }: { text: string }) {
 
 export const reportOf = (audit: Audit): Report | null => audit.pending || audit.report
 
+export function EmployeeResult({ report }: { report: Report }) {
+  const reasons = report.decision === 'approve' ? [] : employeeReasons(report)
+  const policyCodes = [...new Set(report.findings.map(finding => finding.policy))]
+  const headline = report.decision === 'approve' ? '审核通过。'
+    : report.decision === 'reject' ? '未通过，原因如下：'
+      : '已转财务复核，原因如下：'
+
+  return (
+    <div className="employee-result">
+      <Badge value={report.decision} />
+      <p>{headline}</p>
+      {reasons.length > 0 && (
+        <ul>{reasons.map(reason => <li key={reason}>{reason}</li>)}</ul>
+      )}
+      {policyCodes.length > 0 && (
+        <details>
+          <summary>查看相关报销制度</summary>
+          {policyCodes.map(code => (
+            <p key={code}>
+              {policies[code] || '制度核对'}：
+              {(report.policy_texts[code] || '暂无制度原文')
+                .replace(/^P\d{2}\s*[^：:]*[：:]\s*/, '')
+                .replace(/^P\d{2}\s*/, '')}
+            </p>
+          ))}
+        </details>
+      )}
+      {report.review && (
+        <p className="muted">财务复核意见：{report.review.comment}（{report.review.reviewer}）</p>
+      )}
+    </div>
+  )
+}
+
 export function ReportDetails({ report }: { report: Report }) {
-  const plainReasons = reviewReasonTexts(report)
   return (
     <div className="detail">
-      <p>{report.summary}</p>
-      <p>
-        <Badge value={report.decision} />
-        {plainReasons.length
-          ? `　转人工原因：${plainReasons.join('；')}`
-          : report.review_reason && `　${report.review_reason}`}
-      </p>
-      <h3>审核理由</h3>
-      <ul>{report.reasons.map((reason, index) => <li key={index}>{reason}</li>)}</ul>
-      <h3>检查发现</h3>
-      {report.findings.length ? report.findings.map((finding, index) => (
-        <p key={index}>
-          {finding.policy} · {policies[finding.policy] || '制度核对'}：{finding.message}
-        </p>
-      )) : <p className="muted">未发现违反制度的情况</p>}
+      <EmployeeResult report={report} />
       {report.extraction.invoice && (
         <>
           <h3>发票字段</h3>
@@ -67,9 +86,6 @@ export function ReportDetails({ report }: { report: Report }) {
             ))}
           </div>
         </>
-      )}
-      {report.review && (
-        <p className="muted">复核：{report.review.reviewer} · {report.review.comment}</p>
       )}
     </div>
   )

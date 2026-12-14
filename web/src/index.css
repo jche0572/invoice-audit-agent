@@ -285,7 +285,10 @@ h1,h2,h3,p {
   border-radius:9px;
   padding:35px;
   text-align:center;
-  display:block;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  gap:8px;
   cursor:pointer;
 }
 
@@ -293,8 +296,43 @@ h1,h2,h3,p {
   background:#e8f2f4;
 }
 
-.drop input {
+.invoice-input {
   display:none;
+}
+
+.invoice-layout {
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:20px;
+}
+
+.invoice-layout .values {
+  grid-template-columns:repeat(2,minmax(0,1fr));
+}
+
+/* 20 位发票号码占满一行，避免折行难以核对。 */
+.invoice-layout .values .value:first-child {
+  grid-column:1 / -1;
+}
+
+.invoice-file {
+  margin-bottom:12px;
+}
+
+.invoice-file span {
+  overflow-wrap:anywhere;
+}
+
+.invoice-layout img,.invoice-layout iframe {
+  display:block;
+  width:100%;
+  max-height:480px;
+  object-fit:contain;
+}
+
+.invoice-layout iframe {
+  height:480px;
+  border:0;
 }
 
 .values {
@@ -507,6 +545,25 @@ h1,h2,h3,p {
   border:0;
 }
 
+/* 员工看到的审核结果：结论、原因列表和可展开的制度原文。 */
+.employee-result {
+  display:grid;
+  gap:8px;
+  justify-items:start;
+}
+
+.employee-result ul {
+  margin:0;
+  padding-left:22px;
+  list-style:disc;
+  display:grid;
+  gap:4px;
+}
+
+.employee-result details p {
+  margin-top:6px;
+}
+
 .detail {
   white-space:normal;
 }
@@ -531,6 +588,9 @@ h1,h2,h3,p {
     padding:24px;
   }
   .review-layout {
+    grid-template-columns:1fr;
+  }
+  .invoice-layout {
     grid-template-columns:1fr;
   }
   .viewer {
@@ -561,6 +621,9 @@ h1,h2,h3,p {
     padding:16px;
   }
   .grid,.values,.stats {
+    grid-template-columns:1fr;
+  }
+  .invoice-layout .values {
     grid-template-columns:1fr;
   }
   .page-head {

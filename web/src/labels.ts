@@ -58,9 +58,23 @@ export const toolLabels: Record<string, string> = {
 }
 export const displayDecision = (value?: string | null) => decisions[value || ''] || '待确认'
 export const displayStatus = (value?: string | null) => statuses[value || ''] || '待确认'
+const reviewReasonText = (policy: string) =>
+  reviewReasons[policy] || '需要财务对照发票原件确认'
 
 export function reviewReasonTexts(report: Report): string[] {
   return [...new Set(report.findings
     .filter(finding => finding.decision === 'human_review')
-    .map(finding => reviewReasons[finding.policy] || '需要财务对照发票原件确认'))]
+    .map(finding => reviewReasonText(finding.policy)))]
+}
+
+export function employeeReasons(report: Report): string[] {
+  const reasons = [...new Set(report.findings
+    .filter(finding => finding.decision === 'human_review' || finding.decision === 'reject')
+    .map(finding => finding.decision === 'human_review'
+      ? reviewReasonText(finding.policy)
+      : finding.message))]
+  if (reasons.length === 0 && report.decision === 'human_review' && report.review_reason) {
+    return [report.review_reason]
+  }
+  return reasons
 }
