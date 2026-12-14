@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_docker_build_generates_samples() -> None:
     dockerfile = (ROOT / "Dockerfile").read_text()
-    assert "FROM node:22-slim AS web" in dockerfile
+    assert "FROM --platform=$BUILDPLATFORM node:22-slim AS web" in dockerfile
     assert "RUN npm ci" in dockerfile
     assert "RUN npm run build" in dockerfile
     assert "COPY --from=web /web/dist /app/web/dist" in dockerfile
@@ -72,3 +72,21 @@ def test_ui_employees_match_generator():
     names = next(node.value for node in tree.body if isinstance(node, ast.Assign)
                  and getattr(node.targets[0], "id", "") == "EMPLOYEES")
     assert ast.literal_eval(names) == EMPLOYEES
+
+
+def test_ci_publishes_multiarch_image() -> None:
+    """main 分支和版本标签推送双架构镜像到 GHCR，PR 只构建不推送。"""
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+    assert "ghcr.io/${{ github.repository }}" in workflow
+    assert "linux/amd64,linux/arm64" in workflow
+    assert "packages: write" in workflow
+    assert "github.event_name == 'push'" in workflow
+
+
+def test_prebuilt_compose_uses_published_image() -> None:
+    """免构建部署只拉镜像，数据存在卷里，密钥来自 .env。"""
+    compose = (ROOT / "deploy/docker-compose.yml").read_text()
+    assert "image: ghcr.io/jche0572/invoice-audit-agent:" in compose
+    assert "build:" not in compose
+    assert "env_file: .env" in compose
+    assert ":/app/data/runtime" in compose

@@ -1,0 +1,23 @@
+# 免构建部署：直接使用 GitHub 自动发布的现成镜像，不需要下载源码。
+# 用法：把本文件和 .env 放在同一个文件夹，运行 docker compose up -d，浏览器打开 http://localhost:8000
+services:
+  app:
+    image: ghcr.io/jche0572/invoice-audit-agent:${IMAGE_TAG:-latest}
+    container_name: invoice-audit
+    restart: unless-stopped
+    # API 与网页共用一个端口；左边的 8000 可改成本机任意空闲端口。
+    ports:
+      - "${PORT:-8000}:8000"
+    # .env 里只需要一行 GEMINI_API_KEY=你的密钥
+    env_file: .env
+    # 审核记录、复核意见、上传的发票原件都存在这个卷里，升级或重启容器不会丢。
+    volumes:
+      - invoice_data:/app/data/runtime
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  invoice_data:

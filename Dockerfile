@@ -1,6 +1,7 @@
 # ---------- 第一阶段：构建 React 前端 ----------
 # 只在镜像构建时按锁文件安装前端依赖，产物是 web/dist 静态文件。
-FROM node:22-slim AS web
+# 静态文件与 CPU 架构无关，固定在构建机架构上编译，多架构构建时省去模拟运行。
+FROM --platform=$BUILDPLATFORM node:22-slim AS web
 
 WORKDIR /web
 COPY web/package.json web/package-lock.json ./
@@ -10,6 +11,9 @@ RUN npm run build
 
 # ---------- 第二阶段：Python 运行环境 ----------
 FROM python:3.12-slim
+
+# GHCR 据此把镜像关联到 GitHub 仓库页面。
+LABEL org.opencontainers.image.source="https://github.com/jche0572/invoice-audit-agent"
 
 WORKDIR /app
 
