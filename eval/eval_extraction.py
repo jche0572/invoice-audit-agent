@@ -13,7 +13,7 @@ from time import perf_counter, sleep as real_sleep
 from typing import Any
 
 from app.extraction.extract import extract_invoice
-from app.llm import GeminiClient
+from app.llm import create_client
 from app.schemas import Claim, Invoice, Label
 from eval.rate_limit import MAX_RATE_LIMIT_RETRIES, RATE_LIMIT_WAIT_SECONDS, RateLimitedClient
 
@@ -216,7 +216,7 @@ def main(
     """读取参数、运行字段评测并保存结果。"""
     parser = argparse.ArgumentParser(description="评测发票字段抽取")
     parser.add_argument("--n", type=int, help="只评测前 n 张发票")
-    parser.add_argument("--model", help="覆盖 .env 中的 GEMINI_MODEL")
+    parser.add_argument("--model", help="覆盖当前供应商的模型配置")
     parser.add_argument("--interval", type=float, default=4.0, help="相邻调用开始的最小间隔（秒），默认 4 秒")
     parser.add_argument("--data-dir", type=Path, default=Path(__file__).resolve().parents[1] / "data" / "generated")
     parser.add_argument("--prompt", choices=["v1", "v2"], default="v1")
@@ -226,7 +226,7 @@ def main(
         print("没有可评测的发票")
         return 1
     try:
-        gemini = GeminiClient(model=args.model)
+        gemini = create_client(model=args.model)
     except ValueError as exc:
         print(exc)
         return 1

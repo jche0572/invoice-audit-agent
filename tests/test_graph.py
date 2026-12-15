@@ -104,7 +104,7 @@ def test_graph_tracks_calls_tokens_and_steps() -> None:
     assert report.stats is not None
     assert report.stats.llm_calls == len(client.calls) == 2
     assert (report.stats.input_tokens, report.stats.output_tokens) == (30, 7)
-    assert [step.step for step in report.stats.steps] == ["extract", "check", "judge", "auto_decision", "report"]
+    assert [step.step for step in report.stats.steps] == ["extract", "crosscheck", "check", "judge", "auto_decision", "report"]
     assert sum(step.seconds for step in report.stats.steps) == report.stats.total_seconds
 
 
@@ -195,7 +195,7 @@ def test_extraction_failure_skips_check_and_judge(monkeypatch: pytest.MonkeyPatc
     assert report.baseline_decision is None
     assert report.judge_source == "template"
     assert client.calls == [Invoice]
-    assert report.review_reason == "发票自动识别暂时不可用，本单已转人工复核。"
+    assert report.review_reason == "识别服务暂不可用，本单已转人工复核。"
     assert report.reasons == [report.review_reason]
     assert "RuntimeError" in report.extraction.error
 
@@ -203,10 +203,10 @@ def test_extraction_failure_skips_check_and_judge(monkeypatch: pytest.MonkeyPatc
 @pytest.mark.parametrize(
     ("failure", "status_code", "error", "expected"),
     [
-        ("call", 429, "Quota PerDay exceeded", "发票自动识别暂时不可用，本单已转人工复核。"),
-        ("call", 503, "Service unavailable", "发票自动识别暂时不可用，本单已转人工复核。"),
-        ("validation", None, "Invalid invoice fields", "发票自动识别结果不完整，本单已转人工复核。"),
-        (None, None, "Unknown error", "发票自动识别结果不完整，本单已转人工复核。"),
+        ("call", 429, "Quota PerDay exceeded", "识别服务暂不可用，本单已转人工复核。"),
+        ("call", 503, "Service unavailable", "识别服务繁忙，本单已转人工复核。"),
+        ("validation", None, "Invalid invoice fields", "部分字段无法从发票中读出，本单已转人工复核。"),
+        (None, None, "Unknown error", "部分字段无法从发票中读出，本单已转人工复核。"),
     ],
 )
 def test_extraction_failure_reason_and_log(
@@ -292,7 +292,7 @@ def test_empty_reasons_without_findings_are_filled() -> None:
     client = FakeClient(label.invoice)
     client.judge_json = Judgment(summary="通过", reasons=[], escalate=False, escalate_reason=None).model_dump_json()
     report = audit_claim(claim, Path("unused.pdf"), client, history)
-    assert report.reasons == ["已核对 P01–P13 各项规则，未发现违反制度的情况"]
+    assert report.reasons == ["已核对 P01–P14 各项规则，未发现违反制度的情况"]
     assert report.judge_source == "llm"
 
 

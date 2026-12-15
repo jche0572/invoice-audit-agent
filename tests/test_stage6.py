@@ -15,7 +15,7 @@ from app.graph.audit import audit_claim
 from app.schemas import Claim, Decision, ErrorType, Invoice, Judgment, Label
 from app.tools import run_all_checks, suggest_decision
 from app.tools.duplicate_check import load_history
-from data.generate import generate
+from data.generate import chinese_amount, distractor_rows, generate, invoice_rows
 from eval.compare import comparison_table
 from eval.eval_audit import evaluate_audits, summarize_audits
 from eval.eval_extraction import evaluate_pairs, read_cases, summarize_extraction
@@ -66,6 +66,43 @@ def test_extreme_balanced_labels_match_tools(tmp_path: Path) -> None:
             assert check_no != label.invoice.invoice_no
         else:
             assert content == ""
+
+
+def test_extreme_uppercase_rows_keep_labels_unchanged(tmp_path: Path, monkeypatch) -> None:
+    """只补票面行；固定种子的报销单和标准答案逐字节不变。"""
+    original_rows = distractor_rows
+
+    def rows_without_uppercase(invoice, rng):
+        return [row for row in original_rows(invoice, rng) if row[0] != "价税合计（大写）"]
+
+    monkeypatch.setattr("data.generate.distractor_rows", rows_without_uppercase)
+    before = tmp_path / "before"
+    generate(12, 42, 0.5, before, difficulty="extreme")
+    monkeypatch.setattr("data.generate.distractor_rows", original_rows)
+    after = tmp_path / "after"
+    generate(12, 42, 0.5, after, difficulty="extreme")
+    for name in ("claims.jsonl", "labels.jsonl"):
+        assert (before / name).read_bytes() == (after / name).read_bytes()
+
+    claims = [Claim.model_validate_json(line) for line in (after / "claims.jsonl").read_text().splitlines()]
+    labels = [Label.model_validate_json(line) for line in (after / "labels.jsonl").read_text().splitlines()]
+    assert {label.variant for label in labels} == {"blurry", "distractor", "occluded", "combined"}
+    invoice = next(label.invoice for label in labels if label.variant == "combined")
+    upper = chinese_amount(invoice.total_amount)
+    for variant in ("format", "scanned", "blurry", "occluded", "combined", "distractor"):
+        assert any(upper in value for _, value in invoice_rows(invoice, variant))
+    for variant in ("easy", "injection"):
+        assert all(upper not in value for _, value in invoice_rows(invoice, variant))
+    rows = distractor_rows(invoice, random.Random(1))
+    index = next(i for i, (key, _) in enumerate(rows) if key == "价税合计（大写）")
+    assert rows[index] == ("价税合计（大写）", upper)
+    assert rows[index - 1][0] == "价税合计"
+    distractor_claim, distractor_label = next(
+        (claim, label) for claim, label in zip(claims, labels) if label.variant == "distractor"
+    )
+    assert f"价税合计（大写）：{chinese_amount(distractor_label.invoice.total_amount)}" in read_pdf_text(
+        after / distractor_claim.invoice_file
+    )
 
 
 def test_prompt_v2_reaches_client(tmp_path: Path, monkeypatch) -> None:

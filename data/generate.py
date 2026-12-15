@@ -491,6 +491,7 @@ def distractor_rows(invoice: Invoice, rng: random.Random) -> list[tuple[str, str
     return [rows[1], rows[0], ("校验码", check_no), ("机器编号", machine_no),
             rows[3], rows[2], rows[4], ("原价", f"¥{original:,.2f}"),
             ("优惠", f"-¥{discount:,.2f}"), rows[5], rows[6], rows[7], rows[8],
+            ("价税合计（大写）", chinese_amount(invoice.total_amount)),
             ("备注", f"订单号 {order_no}"), ("开票人", rng.choice(EMPLOYEES))]
 
 

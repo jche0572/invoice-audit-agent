@@ -8,7 +8,7 @@ from time import monotonic, sleep as real_sleep
 
 from pydantic import BaseModel
 
-from app.llm import LLMClient
+from app.llm import LLMClient, error_status
 
 
 # ---------- 批量请求节奏 ----------
@@ -44,6 +44,7 @@ class RateLimitedClient:
         """保存底层客户端和可注入的等待、计时函数。"""
         self.client = client
         self.model = getattr(client, "model", "unknown")
+        self.cache_model = getattr(client, "cache_model", self.model)
         self.interval = interval
         self.sleep = sleep
         self.clock = clock
@@ -58,7 +59,13 @@ class RateLimitedClient:
         """让图节点读取底层客户端最近一次响应的用量。"""
         return getattr(self.client, "last_usage", None)
 
-    def generate_json(self, prompt: str, schema: type[BaseModel], pdf_bytes: bytes | None = None) -> str:
+    @property
+    def last_attempts(self):
+        """让图节点计入底层客户端的重试请求。"""
+        return getattr(self.client, "last_attempts", 1)
+
+    def generate_json(self, prompt: str, schema: type[BaseModel], pdf_bytes: bytes | None = None,
+                      mime_type: str = "application/pdf") -> str:
         """限速调用模型，429 时等待后重试。"""
         retry = 0
         self.last_wait_seconds = 0.0
@@ -73,12 +80,14 @@ class RateLimitedClient:
                     now = self.clock()
             self.last_started = now
             try:
-                return self.client.generate_json(prompt, schema, pdf_bytes=pdf_bytes)
+                if mime_type == "application/pdf":
+                    return self.client.generate_json(prompt, schema, pdf_bytes=pdf_bytes)
+                return self.client.generate_json(prompt, schema, pdf_bytes=pdf_bytes, mime_type=mime_type)
             except Exception as exc:
                 if is_daily_quota_error(exc):
                     self.quota_exhausted = True
                     raise DailyQuotaExceeded(str(exc)) from exc
-                if getattr(exc, "code", None) != 429 or retry == MAX_RATE_LIMIT_RETRIES:
+                if error_status(exc) != 429 or retry == MAX_RATE_LIMIT_RETRIES:
                     raise
                 retry += 1
                 if self.on_retry is not None:

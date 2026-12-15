@@ -5,6 +5,7 @@
 
 import json
 import logging
+import os
 from datetime import datetime, timezone
 from time import perf_counter
 from typing import Literal
@@ -12,13 +13,15 @@ from typing import Literal
 from langgraph.types import interrupt
 
 from app.extraction.cache import ExtractionCache
-from app.extraction.extract import extract_invoice
+from app.extraction.extract import extract_invoice, failure_message
+from app.extraction.crosscheck import crosscheck
 from app.graph.state import AuditState
 from app.i18n import IS_EN, t
 from app.llm import LLMClient
 from app.schemas import AuditReport, Decision, Finding, Judgment, ReviewInput, ReviewRecord, RunStats, StepTrace
 from app.tools import run_all_checks, suggest_decision
 from app.tools.policy_lookup import get_policy
+from app.tools.crosscheck_check import check_crosscheck
 
 
 # ---------- LLM 判断要求 ----------
@@ -55,11 +58,24 @@ def route_after_extract(state: AuditState) -> Literal["check", "human_review"]:
     return "check" if state["extraction"].invoice is not None else "human_review"
 
 
+def crosscheck_node(state: AuditState, client: LLMClient, enabled: bool = True) -> dict[str, object]:
+    """缓存只复用首次抽取；每次审核重跑交叉核对，避免复用旧的核验结论。"""
+    if not enabled or os.getenv("CROSSCHECK", "on").lower() == "off":
+        return {"crosscheck_findings": []}
+    result = crosscheck(state["extraction"], state["pdf_path"], client)
+    # 检查点只保存普通字典，避免自定义 dataclass 反序列化限制。
+    return {
+        "crosscheck_findings": check_crosscheck(result),
+        "crosscheck": {name: vars(field) for name, field in result.fields.items()},
+    }
+
+
 def check_node(state: AuditState) -> dict[str, object]:
     """运行确定性检查，并给出纯规则基线结论。"""
     invoice = state["extraction"].invoice
     assert invoice is not None
     findings = run_all_checks(invoice, state["claim"], state["history"], state["extraction"].raw_text)
+    findings += state.get("crosscheck_findings", [])
     return {"findings": findings, "baseline_decision": suggest_decision(findings)}
 
 
@@ -69,7 +85,7 @@ def check_node(state: AuditState) -> dict[str, object]:
 def template_reasons(findings: list[Finding]) -> list[str]:
     """模型漏写理由时，按代码发现补全，不让模型影响规则结论。"""
     return [f"{finding.policy}{t('：', ': ')}{finding.message}" for finding in findings] or [
-        t("已核对 P01–P13 各项规则，未发现违反制度的情况", "Checked rules P01–P13; no policy violations found")
+        t("已核对 P01–P14 各项规则，未发现违反制度的情况", "Checked rules P01–P14; no policy violations found")
     ]
 
 
@@ -140,13 +156,15 @@ def human_review_node(state: AuditState, pause_for_review: bool = False) -> dict
             "发票抽取失败 claim_id=%s failure=%s error=%s",
             state["claim"].claim_id, extraction.failure, extraction.error,
         )
-        reason = (
-            t("发票自动识别暂时不可用，本单已转人工复核。",
-              "Automatic invoice reading is temporarily unavailable; this claim has been sent to human review.")
-            if extraction.failure == "call"
-            else t("发票自动识别结果不完整，本单已转人工复核。",
-                   "The invoice could not be read completely; this claim has been sent to human review.")
-        )
+        category, _ = failure_message(extraction)
+        reason = {
+            "busy": t("识别服务繁忙，本单已转人工复核。",
+                      "The invoice reader was busy; this claim has been sent to human review."),
+            "unavailable": t("识别服务暂不可用，本单已转人工复核。",
+                             "Automatic invoice reading is temporarily unavailable; this claim has been sent to human review."),
+            "unreadable": t("部分字段无法从发票中读出，本单已转人工复核。",
+                            "Some invoice fields could not be read; this claim has been sent to human review."),
+        }[category]
         update = {
             "decision": Decision.HUMAN_REVIEW,
             "needs_review": True,
@@ -198,6 +216,7 @@ def build_report(state: AuditState, decision: Decision) -> AuditReport:
         review_reason=state["review_reason"],
         judge_source=state["judge_source"],
         extraction=state["extraction"],
+        crosscheck=state.get("crosscheck"),
         review=state.get("review"),
     )
 

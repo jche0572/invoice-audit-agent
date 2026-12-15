@@ -11,8 +11,9 @@ from statistics import mean
 from typing import Any
 
 from app.extraction.cache import ExtractionCache
+from app.extraction.extract import PROMPTS
 from app.graph.audit import build_graph
-from app.llm import GeminiClient
+from app.llm import create_client
 from app.schemas import AuditReport, Claim, Decision, Label
 from app.tools.duplicate_check import load_history
 from eval.eval_extraction import append_case, load_pairs, print_quota_exhausted, read_cases
@@ -31,11 +32,16 @@ def evaluate_audits(
     case_path: Path | None = None,
     prior_cases: list[dict[str, Any]] | None = None,
     cache: ExtractionCache | None = None,
+    crosscheck_enabled: bool = True,
 ) -> dict[str, Any] | None:
     """运行完整图并记录结论、条款、升级和漏拦情况。"""
     print(f"使用模型 {client.model}，共 {len(pairs)} 张发票", flush=True)
-    graph = (build_graph(client, prompt_version=prompt_version, cache=cache) if cache is not None
-             else build_graph(client, prompt_version=prompt_version))
+    options = {"prompt_version": prompt_version}
+    if cache is not None:
+        options["cache"] = cache
+    if not crosscheck_enabled:
+        options["crosscheck_enabled"] = False
+    graph = build_graph(client, **options)
     cases = list(prior_cases or [])
     done = {case["claim_id"] for case in cases}
     for index, (claim, label) in enumerate(pairs, start=1):
@@ -209,18 +215,19 @@ def main(argv: list[str] | None = None) -> int:
     """读取参数、运行完整评测并保存结果。"""
     parser = argparse.ArgumentParser(description="评测完整报销核对图")
     parser.add_argument("--n", type=int, default=20, help="只评测前 n 张发票，默认 20")
-    parser.add_argument("--model", help="覆盖 .env 中的 GEMINI_MODEL")
+    parser.add_argument("--model", help="覆盖当前供应商的模型配置")
     parser.add_argument("--interval", type=float, default=4.0, help="相邻 LLM 调用的最小间隔（秒），默认 4 秒")
     parser.add_argument("--data-dir", type=Path, default=Path(__file__).resolve().parents[1] / "data" / "generated")
-    parser.add_argument("--prompt", choices=["v1", "v2"], default="v1")
+    parser.add_argument("--prompt", choices=tuple(PROMPTS), default="v1")
     parser.add_argument("--resume", type=Path, help="已有逐张 JSONL 结果")
     parser.add_argument("--cache", type=Path, help="启用抽取缓存并指定 SQLite 文件")
+    parser.add_argument("--no-crosscheck", action="store_true", help="关闭 P14，便于评测对比")
     args = parser.parse_args(argv)
     if args.n == 0:
         print("没有可评测的发票")
         return 1
     try:
-        gemini = GeminiClient(model=args.model)
+        gemini = create_client(model=args.model)
     except ValueError as exc:
         print(exc)
         return 1
@@ -234,10 +241,12 @@ def main(argv: list[str] | None = None) -> int:
     client = RateLimitedClient(gemini, interval=args.interval)
     case_path = args.resume or Path(__file__).resolve().parent / "results" / f"audit_{client.model.replace('/', '-')}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.jsonl"
     cache = ExtractionCache(args.cache) if args.cache else None
-    result = evaluate_audits(pairs, data_dir, history, client, args.prompt, case_path, read_cases(args.resume), cache)
+    result = evaluate_audits(pairs, data_dir, history, client, args.prompt, case_path, read_cases(args.resume),
+                             cache, crosscheck_enabled=not args.no_crosscheck)
     if result is None:
         return 1
     result["case_file"] = str(case_path)
+    result["crosscheck_enabled"] = not args.no_crosscheck
     print_results(result)
     print(f"结果已保存：{save_results(result)}")
     return 0

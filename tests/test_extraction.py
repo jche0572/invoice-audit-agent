@@ -4,6 +4,7 @@
 """
 
 import json
+from hashlib import sha256
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -12,12 +13,13 @@ import pytest
 from google import genai
 from reportlab.pdfgen import canvas
 
-from app.extraction.extract import extract_invoice
+from app.extraction.extract import PROMPTS, extract_invoice
 from app.extraction.pdf_text import read_pdf_text
+from app.graph.audit import CountingClient
 from app.llm import GeminiClient
 from app.schemas import Claim, ExtractionResult, Invoice, Label
 from data.generate import generate
-from eval import eval_extraction
+from eval import eval_audit, eval_extraction, eval_real
 from eval.eval_extraction import compare_invoice
 
 
@@ -82,6 +84,33 @@ def prepare_eval_data(
 
 
 # ---------- PDF 读取与抽取 ----------
+
+
+def test_prompt_v4_rules_and_legacy_text() -> None:
+    """v4 按发票类型取号码，旧版提示词保持评测时的原文。"""
+    prompt = PROMPTS["v4"]
+    assert "保留 20 位" not in prompt
+    assert "全电发票（数电票）" in prompt and "20 位发票号码" in prompt
+    assert "旧版增值税发票" in prompt and "通常 8 位" in prompt
+    assert "发票代码" in prompt and "10 或 12 位" in prompt
+    assert "不修正" in prompt and "只照抄" in prompt
+    assert "合计」行的金额与税额" in prompt
+    assert {
+        version: sha256(PROMPTS[version].encode("utf-8")).hexdigest()
+        for version in ("v1", "v2", "v3")
+    } == {
+        "v1": "d0fef53d0dfe89c46026194aaf0d3e8cb9251632c91e5218d0e031721a1e57c0",
+        "v2": "f8fc994b917d91115280ad1313f2a4011c71f6e2c9c9ac4090e1662b22362adf",
+        "v3": "ef9659be1df4daa9683a8025a7dfeb8759e6a39a2c10d89bc9b5802e7876e78c",
+    }
+
+
+def test_eval_prompt_options_accept_v4(tmp_path: Path) -> None:
+    """两个评测入口解析 v4 时在创建客户端之前正常结束。"""
+    assert eval_audit.main(["--prompt", "v4", "--n", "0"]) == 1
+    labels = tmp_path / "labels.jsonl"
+    labels.write_text("", encoding="utf-8")
+    assert eval_real.main(["--prompt", "v4", "--labels", str(labels)]) == 1
 
 
 def test_generated_pdf_has_readable_text(generated: tuple[Path, Claim, Label]) -> None:
@@ -218,7 +247,7 @@ def test_missing_key_has_chinese_error(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_gemini_client_timeout_and_retry(monkeypatch: pytest.MonkeyPatch) -> None:
-    """本地 SDK 客户端应使用可用的默认模型、60 秒超时和最多两次请求。"""
+    """本地 SDK 客户端应使用可用的默认模型、60 秒超时且不额外重试。"""
     options = []
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
     monkeypatch.delenv("GEMINI_MODEL", raising=False)
@@ -227,7 +256,62 @@ def test_gemini_client_timeout_and_retry(monkeypatch: pytest.MonkeyPatch) -> Non
     client = GeminiClient()
     assert client.model == "gemini-3.5-flash-lite"
     assert options[0]["http_options"].timeout == 60_000
-    assert options[0]["http_options"].retry_options.attempts == 2
+    assert options[0]["http_options"].retry_options.attempts == 1
+
+
+@pytest.mark.parametrize("codes,expected_calls,expected_waits", [
+    ([503, 503, None], 3, [0, 0]),
+    ([429], 1, []),
+    ([503, 503, 503], 3, [0, 0]),
+])
+def test_gemini_retries_only_server_errors(
+    monkeypatch: pytest.MonkeyPatch, codes: list[int | None], expected_calls: int,
+    expected_waits: list[int],
+) -> None:
+    """服务端短暂故障重试两次，额度错误立即返回，测试不实际等待。"""
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr("app.llm.load_dotenv", lambda: False)
+    client = GeminiClient(retry_waits=(0, 0), sleep=lambda seconds: waits.append(seconds))
+    waits: list[float] = []
+    calls = []
+
+    def generate_content(**kwargs):
+        calls.append(kwargs)
+        code = codes[len(calls) - 1]
+        if code is not None:
+            raise FakeAPIError(code)
+        return SimpleNamespace(text="{}", usage_metadata=None)
+
+    client._client = SimpleNamespace(models=SimpleNamespace(generate_content=generate_content))
+    counted = CountingClient(client)
+    if codes[-1] is None:
+        assert counted.generate_json("test", Invoice) == "{}"
+    else:
+        with pytest.raises(FakeAPIError) as error:
+            counted.generate_json("test", Invoice)
+        assert error.value.code == codes[-1]
+    assert len(calls) == client.last_attempts == counted.calls == expected_calls
+    assert waits == expected_waits
+
+
+def test_gemini_retries_http_status_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """普通 HTTP 异常的 response.status_code 也按 5xx 重试。"""
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr("app.llm.load_dotenv", lambda: False)
+    client = GeminiClient(retry_waits=(0, 0), sleep=lambda seconds: None)
+    calls = []
+
+    def generate_content(**kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            error = RuntimeError("server error")
+            error.response = SimpleNamespace(status_code=502)
+            raise error
+        return SimpleNamespace(text="{}", usage_metadata=None)
+
+    client._client = SimpleNamespace(models=SimpleNamespace(generate_content=generate_content))
+    assert client.generate_json("test", Invoice) == "{}"
+    assert len(calls) == 2
 
 
 def test_gemini_usage_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -263,7 +347,7 @@ def test_eval_empty_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsy
     (data_dir / "claims.jsonl").write_text("", encoding="utf-8")
     (data_dir / "labels.jsonl").write_text("", encoding="utf-8")
     monkeypatch.setattr(eval_extraction, "__file__", str(tmp_path / "eval" / "eval_extraction.py"))
-    monkeypatch.setattr(eval_extraction, "GeminiClient", lambda model=None: SimpleNamespace(model="fake"))
+    monkeypatch.setattr(eval_extraction, "create_client", lambda model=None: SimpleNamespace(model="fake"))
     monkeypatch.setattr(sys, "argv", ["eval_extraction", "--n", "1"])
     assert eval_extraction.main() == 1
     assert "没有可评测的发票" in capsys.readouterr().out
@@ -283,7 +367,7 @@ def test_eval_prints_one_short_error_per_failure(
     (data_dir / "labels.jsonl").write_text(label.model_dump_json() + "\n", encoding="utf-8")
     (tmp_path / "eval").mkdir()
     monkeypatch.setattr(eval_extraction, "__file__", str(tmp_path / "eval" / "eval_extraction.py"))
-    monkeypatch.setattr(eval_extraction, "GeminiClient", lambda model=None: SimpleNamespace(model="fake"))
+    monkeypatch.setattr(eval_extraction, "create_client", lambda model=None: SimpleNamespace(model="fake"))
     monkeypatch.setattr(
         eval_extraction,
         "extract_invoice",
@@ -321,7 +405,7 @@ def test_eval_prints_success_progress(
     (data_dir / "labels.jsonl").write_text(label.model_dump_json() + "\n", encoding="utf-8")
     (tmp_path / "eval").mkdir()
     monkeypatch.setattr(eval_extraction, "__file__", str(tmp_path / "eval" / "eval_extraction.py"))
-    monkeypatch.setattr(eval_extraction, "GeminiClient", lambda model=None: SimpleNamespace(model="fake"))
+    monkeypatch.setattr(eval_extraction, "create_client", lambda model=None: SimpleNamespace(model="fake"))
     monkeypatch.setattr(
         eval_extraction,
         "extract_invoice",
@@ -355,7 +439,7 @@ def test_eval_retries_429_then_succeeds(
     label = prepare_eval_data(generated, tmp_path, monkeypatch, 1)[0]
     client = FakeClient([FakeAPIError(429), label.invoice.model_dump_json()])
     sleeps: list[float] = []
-    monkeypatch.setattr(eval_extraction, "GeminiClient", lambda model=None: client)
+    monkeypatch.setattr(eval_extraction, "create_client", lambda model=None: client)
     monkeypatch.setattr(eval_extraction, "extract_invoice", lambda path, client: extract_invoice(generated[0], client))
     assert eval_extraction.main(["--n", "1", "--interval", "0"], sleep=sleeps.append) == 0
     output = capsys.readouterr().out
@@ -374,7 +458,7 @@ def test_eval_stops_after_three_429s(
     prepare_eval_data(generated, tmp_path, monkeypatch, 1)
     client = FakeClient([FakeAPIError(429) for _ in range(3)])
     sleeps: list[float] = []
-    monkeypatch.setattr(eval_extraction, "GeminiClient", lambda model=None: client)
+    monkeypatch.setattr(eval_extraction, "create_client", lambda model=None: client)
     monkeypatch.setattr(eval_extraction, "extract_invoice", lambda path, client: extract_invoice(generated[0], client))
     assert eval_extraction.main(["--n", "1", "--interval", "0"], sleep=sleeps.append) == 1
     output = capsys.readouterr().out
@@ -397,7 +481,7 @@ def test_eval_accuracy_excludes_call_failures(
     """一张正确、一张调用失败时，准确率按成功的 1 张计算。"""
     labels = prepare_eval_data(generated, tmp_path, monkeypatch, 2)
     client = FakeClient([labels[0].invoice.model_dump_json(), FakeAPIError(503)])
-    monkeypatch.setattr(eval_extraction, "GeminiClient", lambda model=None: client)
+    monkeypatch.setattr(eval_extraction, "create_client", lambda model=None: client)
     monkeypatch.setattr(eval_extraction, "extract_invoice", lambda path, client: extract_invoice(generated[0], client))
     assert eval_extraction.main(["--n", "2", "--interval", "0"], sleep=lambda seconds: None) == 0
     output = capsys.readouterr().out
@@ -419,7 +503,7 @@ def test_eval_counts_validation_failures(
     """两次 JSON 校验失败单列计数，并保存该张发票的原因。"""
     prepare_eval_data(generated, tmp_path, monkeypatch, 1)
     client = FakeClient(["bad", "still bad"])
-    monkeypatch.setattr(eval_extraction, "GeminiClient", lambda model=None: client)
+    monkeypatch.setattr(eval_extraction, "create_client", lambda model=None: client)
     monkeypatch.setattr(eval_extraction, "extract_invoice", lambda path, client: extract_invoice(generated[0], client))
     assert eval_extraction.main(["--n", "1", "--interval", "0"], sleep=lambda seconds: None) == 1
     assert "调用失败 0 张，校验失败 1 张" in capsys.readouterr().out
@@ -452,7 +536,7 @@ def test_eval_waits_only_for_remaining_interval(
         now[0] += 1.5
         return result
 
-    monkeypatch.setattr(eval_extraction, "GeminiClient", lambda model=None: client)
+    monkeypatch.setattr(eval_extraction, "create_client", lambda model=None: client)
     monkeypatch.setattr(eval_extraction, "perf_counter", lambda: now[0])
     monkeypatch.setattr(eval_extraction, "extract_invoice", fake_extract)
     assert eval_extraction.main(["--n", "2", "--interval", "4"], sleep=fake_sleep) == 0

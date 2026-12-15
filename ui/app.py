@@ -44,6 +44,12 @@ TOOL_LABELS = ({"get_report": "Read this claim's report", "employee_history": "C
 CATEGORIES = ["餐饮", "住宿", "交通", "办公用品"]
 CATEGORY_LABELS = (dict(zip(CATEGORIES, ["Meals", "Accommodation", "Transport", "Office supplies"])) if IS_EN
                    else {value: value for value in CATEGORIES})
+INVOICE_FIELDS = ({"invoice_no": "Invoice number", "issue_date": "Invoice date", "seller": "Supplier",
+                   "buyer": "Bill to", "item": "Description", "pre_tax_amount": "Amount excl. GST",
+                   "tax_rate": "GST rate", "tax_amount": "GST", "total_amount": "Total incl. GST"} if IS_EN
+                  else {"invoice_no": "发票号码", "issue_date": "开票日期", "seller": "销售方",
+                        "buyer": "购买方", "item": "项目名称", "pre_tax_amount": "不含税金额",
+                        "tax_rate": "税率", "tax_amount": "税额", "total_amount": "价税合计"})
 
 
 def request(method: str, path: str, error_message: str | None = None, **kwargs) -> dict | list | None:
@@ -167,6 +173,17 @@ def review_tab(reviewer: str) -> None:
         # 标题带上提交人，复核员一眼能看出是谁的单子。
         with st.expander(f"{audit['claim_id']} · {t('提交人：', 'Submitted by: ')}{audit.get('employee') or t('未知', 'unknown')}", expanded=True):
             show_report(audit["pending"])
+            with st.expander(t("更正识别字段", "Correct a recognised field")):
+                with st.form(f"correction_{audit['audit_id']}"):
+                    field = st.selectbox(t("字段", "Field"), list(INVOICE_FIELDS), format_func=INVOICE_FIELDS.get)
+                    corrected_value = st.text_input(t("原件上的正确值", "Correct value on the original"))
+                    corrected = st.form_submit_button(t("记录更正", "Record correction"))
+                if corrected:
+                    result = request("POST", f"/audits/{audit['audit_id']}/corrections", json={
+                        "reviewer": reviewer, "field": field, "corrected_value": corrected_value,
+                    })
+                    if result:
+                        st.success(t("已记录，用于后续核对质量", "Recorded; used to track reading quality"))
             with st.form(f"assistant_{audit['audit_id']}"):
                 question = st.text_input(
                     t("问复核助手", "Ask the review assistant"),

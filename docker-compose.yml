@@ -1,7 +1,11 @@
 services:
-  # 接口保存审核记录，健康检查使用 Python 标准库。
+  # API 同时托管 React 页面并保存审核记录。
   api:
-    build: .
+    build:
+      context: .
+      # 在 .env 里写 APP_LANG=en 即构建英文版（英文界面、澳元标准和英文样例发票）。
+      args:
+        APP_LANG: ${APP_LANG:-zh}
     image: invoice-audit-agent
     command: ["uvicorn", "app.api:app", "--host", "0.0.0.0", "--port", "8000"]
     ports:
@@ -15,9 +19,14 @@ services:
       timeout: 5s
       retries: 3
 
-  # 页面复用同一镜像，并通过服务名访问接口。
+  # 旧版 Streamlit 页面作为可选服务保留。
   ui:
-    build: .
+    profiles: ["legacy"]
+    build:
+      context: .
+      # 在 .env 里写 APP_LANG=en 即构建英文版（英文界面、澳元标准和英文样例发票）。
+      args:
+        APP_LANG: ${APP_LANG:-zh}
     image: invoice-audit-agent
     command: ["streamlit", "run", "ui/app.py", "--server.headless", "true", "--server.address", "0.0.0.0", "--server.port", "8501"]
     ports:

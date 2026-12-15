@@ -46,7 +46,7 @@ class ErrorType(str, Enum):
 class Invoice(BaseModel):
     """发票上能读到的字段，也是字段抽取的目标结构。"""
 
-    invoice_no: str = Field(description=t("发票号码，20 位数字", "Invoice number, 20 digits"))
+    invoice_no: str = Field(description=t("发票号码：全电发票为 20 位；旧版增值税发票为 8 位，不含发票代码", "Invoice number, 20 digits"))
     issue_date: date = Field(description=t("开票日期", "Invoice date"))
     seller: str = Field(description=t("销售方名称", "Supplier name"))
     buyer: str = Field(description=t("购买方名称", "Buyer (bill-to) name"))
@@ -88,7 +88,7 @@ class ExtractionResult(BaseModel):
     """一次发票字段抽取的结果，区分调用失败和字段校验失败。"""
 
     invoice: Invoice | None = Field(description="校验通过的发票字段；失败时为空")
-    source: Literal["text", "pdf"] = Field(description="从 PDF 文本或原始 PDF 抽取")
+    source: Literal["text", "pdf", "image"] = Field(description="从 PDF 文本、原始 PDF 或图片抽取")
     raw_text: str = Field(description="从 PDF 读取到的原始文本；扫描件为空")
     error: str | None = Field(description="抽取失败的原因；成功时为空")
     attempts: int = Field(description="调用模型的次数")
@@ -168,6 +168,7 @@ class AuditReport(BaseModel):
     review_reason: str | None = Field(description="需要人工复核的原因")
     judge_source: Literal["llm", "template"] = Field(description="理由来自模型还是模板")
     extraction: ExtractionResult = Field(description="发票字段抽取结果")
+    crosscheck: dict[str, dict] | None = None
     review: ReviewRecord | None = None
     stats: RunStats | None = None
 
@@ -178,6 +179,7 @@ class AuditStatus(BaseModel):
     audit_id: str
     claim_id: str
     employee: str | None = None
+    claim_amount: float | None = None
     status: Literal["pending_review", "done"]
     created_at: datetime
     updated_at: datetime

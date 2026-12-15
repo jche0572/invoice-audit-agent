@@ -17,6 +17,7 @@ from app.extraction.cache import ExtractionCache
 from app.graph.nodes import (
     auto_decision_node,
     check_node,
+    crosscheck_node,
     extract_node,
     human_review_node,
     judge_node,
@@ -35,14 +36,21 @@ class CountingClient:
     def __init__(self, client: LLMClient) -> None:
         self.client = client
         self.model = getattr(client, "model", "unknown")
+        self.cache_model = getattr(client, "cache_model", self.model)
         self.calls = 0
         self.input_tokens = 0
         self.output_tokens = 0
         self.wait_seconds = 0.0
 
-    def generate_json(self, prompt: str, schema: type[BaseModel], pdf_bytes: bytes | None = None) -> str:
-        self.calls += 1
-        result = self.client.generate_json(prompt, schema, pdf_bytes=pdf_bytes)
+    def generate_json(self, prompt: str, schema: type[BaseModel], pdf_bytes: bytes | None = None,
+                      mime_type: str = "application/pdf") -> str:
+        try:
+            if mime_type == "application/pdf":
+                result = self.client.generate_json(prompt, schema, pdf_bytes=pdf_bytes)
+            else:
+                result = self.client.generate_json(prompt, schema, pdf_bytes=pdf_bytes, mime_type=mime_type)
+        finally:
+            self.calls += getattr(self.client, "last_attempts", 1)
         usage = getattr(self.client, "last_usage", None)
         self.input_tokens += getattr(usage, "input_tokens", 0) or 0
         self.output_tokens += getattr(usage, "output_tokens", 0) or 0
@@ -76,6 +84,7 @@ def build_graph(
     client: LLMClient, checkpointer: BaseCheckpointSaver | None = None, pause_for_review: bool = False,
     prompt_version: str = "v1",
     cache: ExtractionCache | None = None,
+    crosscheck_enabled: bool = True,
 ) -> CompiledStateGraph:
     """构建抽取、检查、说明、路由和报告的可执行图。"""
     if pause_for_review and checkpointer is None:
@@ -83,13 +92,15 @@ def build_graph(
     graph = StateGraph(AuditState)
     # client 固定到需要它的节点；每张报销单的历史记录仍通过 state 传入。
     graph.add_node("extract", traced_node("extract", partial(extract_node, prompt_version=prompt_version, cache=cache), client))
+    graph.add_node("crosscheck", traced_node("crosscheck", partial(crosscheck_node, enabled=crosscheck_enabled), client))
     graph.add_node("check", traced_node("check", check_node))
     graph.add_node("judge", traced_node("judge", judge_node, client))
     graph.add_node("auto_decision", traced_node("auto_decision", auto_decision_node))
     graph.add_node("human_review", traced_node("human_review", partial(human_review_node, pause_for_review=pause_for_review)))
     graph.add_node("report", report_node)
     graph.add_edge(START, "extract")
-    graph.add_conditional_edges("extract", route_after_extract, {"check": "check", "human_review": "human_review"})
+    graph.add_conditional_edges("extract", route_after_extract, {"check": "crosscheck", "human_review": "human_review"})
+    graph.add_edge("crosscheck", "check")
     graph.add_edge("check", "judge")
     graph.add_conditional_edges(
         "judge",
