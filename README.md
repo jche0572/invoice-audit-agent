@@ -17,6 +17,8 @@ short_description: LLM 抽取发票 + 代码核对报销制度 + 人工复核
 
 *An LLM agent that audits expense claims: the model reads invoices, the code makes the call, and a human reviews anything uncertain.*
 
+**🇬🇧 English version → [English README & code (`english` branch)](https://github.com/jche0572/invoice-audit-agent/tree/english) · [English live demo](https://invoice-audit-agent-en.onrender.com)**
+
 [![CI](https://github.com/jche0572/invoice-audit-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/jche0572/invoice-audit-agent/actions/workflows/ci.yml)
 ![Image](https://img.shields.io/badge/GHCR-amd64%20%7C%20arm64-2496ED?logo=docker&logoColor=white)
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
