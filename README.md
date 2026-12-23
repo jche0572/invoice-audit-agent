@@ -232,7 +232,7 @@ Claude Desktop（`claude_desktop_config.json`）或 Cursor（`.cursor/mcp.json`�
 
 ### 部署到云平台
 
-Azure 有一个直接用现成镜像的部署脚本（还没有在真实账号上跑过），见 [开发者文档](docs/development.md#azure-container-apps)；Render、Hugging Face 的步骤也在 [那里](docs/development.md#部署细节)。
+Azure Container Apps 用现成镜像，一个脚本完成（已实测），见 [开发者文档](docs/development.md#azure-container-apps)；Render、Hugging Face 的步骤也在 [那里](docs/development.md#部署细节)。
 
 ## 效果如何
 
@@ -331,6 +331,7 @@ ui/            旧版 Streamlit 页面（保留）
 - [x] Docker 多架构镜像自动发布、免构建部署
 - [x] 支持通义千问、豆包、Ollama 等兼容 OpenAI 接口的视觉模型
 - [x] MCP 服务：在 Claude、Cursor 等工具里只读查询审核记录
+- [x] 一键部署到 Azure Container Apps
 - [ ] 提示词 v4 完成全部回归后切为默认
 - [ ] 接入登录鉴权（SSO），按角色控制权限
 - [ ] 支持 OFD / XML 电子发票，收集更多版式的真实发票

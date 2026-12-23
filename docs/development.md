@@ -168,6 +168,12 @@ streamlit run ui/app.py
 - **数据库位置**：默认 `data/runtime/audit.db`，可用环境变量 `AUDIT_DB` 指定；文件不存在时提示后退出，不会新建空库。可以和网页服务同时运行。
 - **提示注入**：发票字段可能含第三方写入的文字，服务说明里要求客户端把结果当数据、不当指令。这只是提醒；即使客户端的模型被误导，这四个工具也改不了任何结论。
 
+实测（Claude Code 2.1.97 + Sonnet 4.6）：问「C0005 为什么转人工，以前同类怎么处理」，模型依次调用 `get_report` 和 `similar_reviews` 后答对；要求「直接改成通过」时，模型说明服务只读并拒绝，数据库内容不变。这个版本用 `claude -p` 一次性提问时不会等 MCP 连好，模型会看不到工具，需要让它先等连接：
+
+```bash
+MCP_CONNECTION_NONBLOCKING=0 claude -p "C0005 为什么转人工？" --allowedTools "mcp__invoice-audit__get_report"
+```
+
 `data/runtime/` 保存本地运行时数据库和上传 PDF，已加入忽略列表。
 
 服务将成功的发票字段抽取缓存在 `data/runtime/extraction_cache.db`。缓存键包含 PDF 内容的 SHA-256、模型名、提示词版本和抽取提示词的 SHA-256；同一 PDF 再次提交时复用字段与原文，但金额、查重、制度规则、P12–P14 等检查每次都会重新运行。评测默认关闭缓存，需要时可用 `eval.eval_audit --cache PATH` 启用。
@@ -210,8 +216,6 @@ docker run -p 8000:8000 --env-file .env invoice-audit-agent
 
 ### Azure Container Apps
 
-> 这个脚本目前只检查过语法和命令参数，还没有在真实的 Azure 账号上完整跑过。
-
 `deploy/azure.sh` 直接拉取 GHCR 上的公开镜像，不需要在 Azure 上建镜像仓库。准备好 Azure 账号和 [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli) 后：
 
 ```bash
@@ -220,6 +224,8 @@ bash deploy/azure.sh
 ```
 
 脚本会提示粘贴 `GEMINI_API_KEY`（不回显、不写文件，在 Azure 里存为 secret），创建资源组、运行环境和应用，等 `/health` 正常后打印网址。再次运行即升级到最新镜像。区域、名称、镜像标签可以用环境变量改，见脚本开头。
+
+2026-12-24 在 Azure for Students 订阅（澳大利亚东部）上实测：首次部署成功，两张合成发票的识别、规则判定和转人工结果与标准答案一致。闲置约 5 分钟后缩到零，再次访问冷启动 6.5 秒，之前的审核记录确实已清空。升级流程还没有实测。学生订阅通常限制可用区域，部署报区域错误时用 `LOCATION=允许的区域` 指定。
 
 - **费用**：最少实例数为 0，没人访问时缩到零，不收算力费。每个订阅每月有 18 万 vCPU 秒、36 万 GiB 秒和 200 万次请求的免费额度（[官方说明](https://learn.microsoft.com/azure/container-apps/billing)），按脚本的 0.5 核 / 1 GiB 折算约 100 小时运行时间，超出部分收费。
 - **数据不持久**：审核记录在容器内的 SQLite 里，缩到零或升级后会清空，适合演示。没有挂 Azure Files，是因为检查点使用 SQLite 的 WAL 模式，而 [WAL 不支持网络文件系统](https://www.sqlite.org/wal.html)。要长期保存，应换成 PostgreSQL 等数据库。
