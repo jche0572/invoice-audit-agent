@@ -137,6 +137,19 @@ class AuditService:
                 raise KeyError(audit_id)
             return self._status(row)
 
+    def find(self, reference: str) -> AuditStatus:
+        """优先按审核编号查找，否则返回报销单最近一次审核。"""
+        with self.lock:
+            row = self.conn.execute("SELECT * FROM audits WHERE audit_id = ?", (reference,)).fetchone()
+            if row is None:
+                row = self.conn.execute(
+                    "SELECT * FROM audits WHERE claim_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                    (reference,),
+                ).fetchone()
+            if row is None:
+                raise KeyError(reference)
+            return self._status(row)
+
     def list_audits(self, status: str | None = None, employee: str | None = None) -> list[AuditStatus]:
         """按时间倒序列出审核，可筛选状态和员工。"""
         with self.lock:

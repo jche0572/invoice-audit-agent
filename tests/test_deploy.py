@@ -82,6 +82,9 @@ def test_ci_publishes_multiarch_image() -> None:
     assert "linux/amd64,linux/arm64" in workflow
     assert "packages: write" in workflow
     assert "github.event_name == 'push'" in workflow
+    # 英文版单独用 en 标签，不能占用中文版的 latest。
+    assert "value=latest,enable={{is_default_branch}}" in workflow
+    assert "value=en,enable=${{ github.ref == 'refs/heads/english' }}" in workflow
 
 
 def test_prebuilt_compose_uses_published_image() -> None:

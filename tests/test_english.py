@@ -160,3 +160,63 @@ def test_english_p14_crosscheck(tmp_path: Path) -> None:
     assert data["messages"] and data["cjk"] == []
     assert data["dollar"] == 1234.5
     assert data["aud"] == 99.0
+
+
+MCP_SCRIPT = textwrap.dedent(
+    """
+    import asyncio, json, re, sys
+    from pathlib import Path
+
+    from mcp import Client
+    from app.mcp_server import create_server, open_readonly_service
+    from eval.eval_assistant import seed_service
+
+    db = Path(sys.argv[1]) / "audit.db"
+    seeded, audit_id = seed_service(db, review_comment="Wrong category, keep the rejection.")
+    employee = seeded.get(audit_id).employee
+    service = open_readonly_service(db, db.parent / "history.json")
+
+    async def main():
+        async with Client(create_server(service), raise_exceptions=True) as client:
+            tools = (await client.list_tools()).tools
+            shown = [client.instructions]
+            shown += [f"{x.title} {x.description} {json.dumps(x.input_schema, ensure_ascii=False)}" for x in tools]
+            replies = {}
+            for key, name, args in [
+                ("history", "employee_history", {"employee": employee}),
+                ("similar", "similar_reviews", {"policy_id": "P10"}),
+                ("policy", "get_policy", {"policy_id": "P05"}),
+                ("report", "get_report", {"claim_id": audit_id}),
+                ("missing_claim", "get_report", {"claim_id": "nope"}),
+                ("missing_policy", "get_policy", {"policy_id": "P99"}),
+                ("missing_employee", "employee_history", {"employee": " "}),
+            ]:
+                replies[key] = (await client.call_tool(name, args)).content[0].text
+            return [x.name for x in tools], shown, replies
+
+    names, shown, replies = asyncio.run(main())
+    # 种子数据的理由是固定中文，只检查服务自己写的文字。
+    own = shown + [text for key, text in replies.items() if key != "report"]
+    print(json.dumps({"names": names, "replies": replies,
+                      "chinese": [x for x in own if re.search(r"[\\u4e00-\\u9fff]", x)]}))
+    """
+)
+
+
+def test_english_mcp_server(tmp_path: Path) -> None:
+    """英文版 MCP：工具说明、参数说明和查询结果都是英文。"""
+    env = {**os.environ, "APP_LANG": "en", "PYTHONPATH": str(ROOT)}
+    env.pop("POLICY_CONFIG", None)
+    result = subprocess.run(
+        [sys.executable, "-c", MCP_SCRIPT, str(tmp_path)],
+        cwd=ROOT, env=env, capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    data = json.loads(result.stdout.strip().splitlines()[-1])
+    assert set(data["names"]) == {"get_report", "employee_history", "similar_reviews", "get_policy"}
+    assert data["chinese"] == []
+    replies = data["replies"]
+    assert replies["report"].startswith("Claim ASSIST-2; decision: Needs human review")
+    assert "ASSIST-0; reviewer decision: Rejected" in replies["similar"]
+    assert "$80" in replies["policy"]
+    assert "not found" in replies["missing_claim"]

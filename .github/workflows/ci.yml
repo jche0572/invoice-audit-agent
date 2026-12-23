@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, english]
     tags: ["v*"]
   pull_request:
 
@@ -62,13 +62,17 @@ jobs:
           images: ghcr.io/${{ github.repository }}
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=en,enable=${{ github.ref == 'refs/heads/english' }}
             type=sha,prefix=sha-
             type=semver,pattern={{version}}
       - uses: docker/build-push-action@v6
         with:
           context: .
           platforms: ${{ github.event_name == 'push' && 'linux/amd64,linux/arm64' || 'linux/amd64' }}
-          push: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
+          push: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/english' || startsWith(github.ref, 'refs/tags/v')) }}
+          # english 分支打包英文版，标签为 en；中文版的 latest 不受影响。
+          build-args: |
+            APP_LANG=${{ (github.ref == 'refs/heads/english' || github.base_ref == 'english') && 'en' || 'zh' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha

@@ -85,11 +85,15 @@ Employees get **My claims**, showing each claim's decision and reasons. Reasons 
 
 <p align="center"><img src="docs/assets/en/my-claims.png" width="960" alt="My claims: an employee's submitted claims and their outcomes"></p>
 
+### 5. Ask about claims from Claude or Cursor (MCP)
+
+The review assistant's four lookup tools are also a standard [MCP](https://modelcontextprotocol.io) server, so any MCP client can answer questions like "why was C0005 sent to human review?". It needs no model API key and is read-only: it cannot approve or reject claims. See [Connect Claude or Cursor](#connect-claude-or-cursor-mcp).
+
 ## Deployment
 
 Whichever option you choose, you need a model API key. The default is **Gemini**: get one free from [Google AI Studio](https://aistudio.google.com/apikey); the free tier allows a few hundred requests a day, plenty for personal use. To use another provider, see [Using another model](#using-another-model).
 
-The language is chosen at build time with `APP_LANG`: `en` builds the English edition, anything else (the default) builds the Chinese edition. The prebuilt image on GHCR is built from `main` and is the **Chinese** edition, so build the English edition from this branch.
+The language is chosen at build time with `APP_LANG`: `en` builds the English edition, anything else (the default) builds the Chinese edition. On GHCR, CI publishes this branch as the `en` image tag; `latest` is the **Chinese** edition from `main`.
 
 ### Option 1: Docker Compose (recommended)
 
@@ -120,6 +124,8 @@ docker run -d --name invoice-audit -p 8000:8000 \
   invoice-audit-agent-en
 ```
 
+To skip the build, use the prebuilt image: replace `invoice-audit-agent-en` in the second command with `ghcr.io/jche0572/invoice-audit-agent:en`.
+
 ### Option 3: from source, without Docker
 
 For changing the code (Python 3.12 + Node 22):
@@ -142,6 +148,58 @@ npm --prefix web install && npm --prefix web run dev   # frontend, open http://l
 ### Online (Render)
 
 Create a Docker Web Service on Render from the public repository URL, choose the `english` branch and the free plan, and add the environment variables `APP_LANG=en` and `GEMINI_API_KEY`. Render passes environment variables to the build, so the English UI and samples are built in. The container uses the port Render assigns. Services created from a public repository URL don't redeploy on push; use **Manual Deploy**. Free instances sleep after 15 minutes idle and have no persistent storage.
+
+### Azure Container Apps
+
+`deploy/azure.sh` runs the prebuilt English image on Azure. You need an Azure account and the [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli):
+
+```bash
+az login
+bash deploy/azure.sh   # asks for your Gemini key, waits for /health, then prints the URL
+```
+
+- **Secrets**: the key is typed locally, never written to a file, and stored in Azure as a secret.
+- **Cost**: scales to zero when idle, with no compute charge. Each subscription has a [monthly free grant](https://learn.microsoft.com/azure/container-apps/billing), roughly 100 hours at this size (0.5 vCPU, 1 GiB); usage beyond it is billed.
+- **Data is not persistent**: records live in SQLite inside the container and are cleared on scale-to-zero or upgrade. Azure Files isn't used because SQLite's WAL mode [doesn't work over a network filesystem](https://www.sqlite.org/wal.html). Permanent storage would need a database such as PostgreSQL.
+- **Region**: the default is Australia East. If your subscription restricts regions, set `LOCATION`.
+
+Tested on 24 December 2026 with the Chinese edition, using the same steps: two synthetic invoices got the expected decisions, the app scaled to zero after about 5 idle minutes, and a cold start took 6.5 seconds. The English image has not been deployed to Azure yet.
+
+### Connect Claude or Cursor (MCP)
+
+Install from source first (Option 3) and submit at least one claim. Replace the paths with your own; they **must be absolute**.
+
+Claude Code:
+
+```bash
+claude mcp add invoice-audit -e APP_LANG=en -- /path/to/invoice-audit-agent/.venv/bin/python /path/to/invoice-audit-agent/app/mcp_server.py
+```
+
+Claude Desktop (`claude_desktop_config.json`) or Cursor (`.cursor/mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "invoice-audit": {
+      "command": "/path/to/invoice-audit-agent/.venv/bin/python",
+      "args": ["/path/to/invoice-audit-agent/app/mcp_server.py"],
+      "env": { "APP_LANG": "en" }
+    }
+  }
+}
+```
+
+| Tool | What it returns |
+|---|---|
+| `get_report` | A claim's decision, triggered rules, review reason and extracted fields |
+| `employee_history` | An employee's claims and their outcomes |
+| `similar_reviews` | How reviewers handled the same policy clause before (latest 5) |
+| `get_policy` | The original policy text |
+
+- **Read-only at the database level**: the connection rejects all writes, so this doesn't depend on prompts.
+- **Local only**: your AI tool starts the server over stdio and no port is opened. There is no login yet, so it isn't offered as a public service.
+- **Privacy**: results (names, amounts, invoice details) go to the AI tool you connect.
+- **One-off prompts**: Claude Code 2.1.97 doesn't wait for MCP servers in `claude -p` mode; put `MCP_CONNECTION_NONBLOCKING=0` in front of the command.
 
 ### Using another model
 
@@ -201,7 +259,7 @@ Upload invoice ─▶ read fields (model) ─▶ cross-check (P14) ─▶ rule c
 - **Orchestration**: a LangGraph state graph. When a claim needs review, the graph pauses at a checkpoint stored in SQLite; after the reviewer decides, it resumes from there, even across service restarts.
 - **Reading invoices**: Gemini by default (`gemini-3.5-flash-lite`), or any OpenAI-compatible vision model. Output is validated with Pydantic, and the model gets one retry if the format is wrong. Results are cached per invoice, but the rule checks always run again.
 - **Backend**: FastAPI. **Frontend**: React + TypeScript + Tailwind, built and served by the same service on one port.
-- **Tests**: 291 backend and 26 frontend offline tests (including checks that the English UI contains no leftover Chinese), with no real model calls.
+- **Tests**: 298 backend and 26 frontend offline tests (including checks that the English UI contains no leftover Chinese), with no real model calls.
 
 Module details are in the [developer guide](docs/development.md) (in Chinese).
 
@@ -246,13 +304,13 @@ Yes. For another Gemini model, add `GEMINI_MODEL=model-name` to `.env`; for Open
 ## Project structure
 
 ```text
-app/           backend: field extraction, 14 policy rules, LangGraph flow, API, review assistant
+app/           backend: field extraction, 14 policy rules, LangGraph flow, API, review assistant, MCP server
 web/           React frontend: submit, my claims, workbench, review page
 config/        policy limits and deadlines, versioned by effective date (policy_en.toml for English)
 data/          policy text (policy_en.md for English) and the synthetic invoice generator
 eval/          evaluation scripts (synthetic invoices, real invoices, cross-check, review assistant)
 tests/         offline tests
-deploy/        docker-compose.yml for the prebuilt (Chinese) image
+deploy/        docker-compose.yml for the prebuilt image, Azure deployment script
 scripts/       container start script, P14 demo data
 docs/          developer guide, evaluation report (in Chinese) and screenshots
 ui/            legacy Streamlit page (kept)
@@ -267,6 +325,8 @@ ui/            legacy Streamlit page (kept)
 - [x] React frontend: upload first, review workbench, side-by-side review against the original
 - [x] English edition (UI, AUD policy, English samples, English P14)
 - [x] OpenAI-compatible vision models (OpenAI, OpenRouter, Qwen, Ollama, …)
+- [x] MCP server: read-only audit lookups from Claude, Cursor and other clients
+- [x] Scripted deployment to Azure Container Apps
 - [ ] Make prompt v4 the default after a full regression run
 - [ ] Login (SSO) with role-based permissions
 - [ ] A real-photo benchmark for Australian tax invoices

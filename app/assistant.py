@@ -40,7 +40,8 @@ class AssistantAnswer(BaseModel):
     llm_calls: int
 
 
-def _report(audit: AuditStatus) -> str:
+def report_text(audit: AuditStatus) -> str:
+    """按复核助手原有格式展示审核报告。"""
     report = audit.pending or audit.report
     invoice = report.extraction.invoice
     fields = invoice.model_dump_json(exclude_none=True) if invoice else t("无可用抽取字段", "no extracted fields")
@@ -57,46 +58,65 @@ def _report(audit: AuditStatus) -> str:
     )
 
 
+def employee_history_text(service: AuditService, employee: str, exclude_id: str = "") -> str:
+    """展示员工的其他审核记录。"""
+    if not employee or not employee.strip():
+        return t("缺少 employee 参数，请填写员工姓名。", "Missing employee argument; give the employee name.")
+    rows = service.employee_audits(employee.strip(), exclude_id)
+    if IS_EN:
+        return "\n".join(
+            f"{item.claim_id}; category: {category_label(claim.category.value)}; amount: {money(claim.claim_amount)}; "
+            f"decision: {DECISIONS[(item.report or item.pending).decision.value]}; "
+            f"reviewer comment: {item.report.review.comment if item.report and item.report.review else 'none'}"
+            for item, claim in rows
+        ) or "No other claims from this employee."
+    return "\n".join(
+        f"{item.claim_id}；类别：{claim.category.value}；金额：{claim.claim_amount}元；"
+        f"结论：{DECISIONS[(item.report or item.pending).decision.value]}；"
+        f"人工复核意见：{item.report.review.comment if item.report and item.report.review else '无'}"
+        for item, claim in rows
+    ) or "没有该员工的其他审核记录。"
+
+
+def policy_text(policy_id: str) -> str:
+    """展示制度原文或无效编号提示。"""
+    if not policy_id or policy_id not in load_policies():
+        return t(
+            f"制度条款 {policy_id or '未提供'} 不存在，请填写有效的 policy_id。",
+            f"Policy {policy_id or '(none)'} does not exist; give a valid policy_id.",
+        )
+    return get_policy(policy_id)
+
+
+def similar_reviews_text(service: AuditService, policy_id: str, exclude_id: str = "") -> str:
+    """展示同条款已人工复核的记录。"""
+    if not policy_id or policy_id not in load_policies():
+        return policy_text(policy_id)
+    rows = service.similar_reviews(policy_id, exclude_id)
+    return "\n".join(
+        t(
+            f"{item.claim_id}；人工决定：{DECISIONS[item.report.review.decision.value]}；"
+            f"意见：{item.report.review.comment}",
+            f"{item.claim_id}; reviewer decision: {DECISIONS[item.report.review.decision.value]}; "
+            f"comment: {item.report.review.comment}",
+        )
+        for item in rows
+    ) or t("没有触发该条款且已人工复核的历史单据。", "No past human-reviewed claims triggered this policy.")
+
+
 def _tool(service: AuditService, audit: AuditStatus, step: AgentStep) -> ToolCall:
     args = {}
     if step.action == "get_report":
-        result = _report(audit)
+        result = report_text(audit)
     elif step.action == "employee_history":
         args = {"employee": step.employee or ""}
-        if not step.employee or not step.employee.strip():
-            result = t("缺少 employee 参数，请填写员工姓名。", "Missing employee argument; give the employee name.")
-        else:
-            rows = service.employee_audits(step.employee.strip(), audit.audit_id)
-            if IS_EN:
-                result = "\n".join(
-                    f"{item.claim_id}; category: {category_label(claim.category.value)}; amount: {money(claim.claim_amount)}; "
-                    f"decision: {DECISIONS[(item.report or item.pending).decision.value]}; "
-                    f"reviewer comment: {item.report.review.comment if item.report and item.report.review else 'none'}"
-                    for item, claim in rows
-                ) or "No other claims from this employee."
-            else:
-                result = "\n".join(
-                    f"{item.claim_id}；类别：{claim.category.value}；金额：{claim.claim_amount}元；"
-                    f"结论：{DECISIONS[(item.report or item.pending).decision.value]}；"
-                    f"人工复核意见：{item.report.review.comment if item.report and item.report.review else '无'}"
-                    for item, claim in rows
-                ) or "没有该员工的其他审核记录。"
+        result = employee_history_text(service, step.employee or "", audit.audit_id)
     else:
         args = {"policy_id": step.policy_id or ""}
-        if not step.policy_id or step.policy_id not in load_policies():
-            result = t(f"制度条款 {step.policy_id or '未提供'} 不存在，请填写有效的 policy_id。",
-                       f"Policy {step.policy_id or '(none)'} does not exist; give a valid policy_id.")
-        elif step.action == "get_policy":
-            result = get_policy(step.policy_id)
+        if step.action == "get_policy":
+            result = policy_text(step.policy_id or "")
         else:
-            rows = service.similar_reviews(step.policy_id, audit.audit_id)
-            result = "\n".join(
-                t(f"{item.claim_id}；人工决定：{DECISIONS[item.report.review.decision.value]}；"
-                  f"意见：{item.report.review.comment}",
-                  f"{item.claim_id}; reviewer decision: {DECISIONS[item.report.review.decision.value]}; "
-                  f"comment: {item.report.review.comment}")
-                for item in rows
-            ) or t("没有触发该条款且已人工复核的历史单据。", "No past human-reviewed claims triggered this policy.")
+            result = similar_reviews_text(service, step.policy_id or "", audit.audit_id)
     return ToolCall(tool=step.action, args=args, result=result)
 
 
