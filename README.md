@@ -85,6 +85,10 @@ short_description: LLM 抽取发票 + 代码核对报销制度 + 人工复核
 
 <p align="center"><img src="docs/assets/my-claims.png" width="960" alt="我的报销：员工查看自己提交的单据和结论"></p>
 
+### 5. 在 Claude、Cursor 里直接查单（MCP）
+
+复核助手的四个查询工具也做成了标准的 [MCP](https://modelcontextprotocol.io) 服务，任何支持 MCP 的 AI 工具都能接上，直接问「CLM-001 这张单为什么转人工」。不需要大模型密钥，只读，不能通过或驳回单据。接入方法见 [接入 Claude / Cursor](#接入-claude--cursormcp)。
+
 ## 部署
 
 三种方式任选一种。不管哪种，都需要一个大模型密钥。默认用 **Gemini**：在 [Google AI Studio](https://aistudio.google.com/apikey) 免费申请，免费额度每天几百次，个人试用足够。想用通义千问、豆包等国内模型，见下面的[换用其他大模型](#换用其他大模型)。
@@ -192,7 +196,43 @@ LLM_MODEL=qwen-vl-plus                                          # 模型名
 - **准确率要自己测**。README 里的评测数字都是 Gemini 跑出来的；换模型后建议用自己的发票试几张，或者重跑评测（评测脚本同样读这几行配置）。
 - 为了安全，模型只能在 `.env` 里配置，网页上没有设置入口：系统还没有登录功能，放在网页上谁都能改密钥。
 
-部署到 Render、Hugging Face 等云平台的步骤见 [开发者文档](docs/development.md#部署细节)。
+### 接入 Claude / Cursor（MCP）
+
+先按「方式三」在本机从源码装好，并至少提交过一张单。下面的路径换成你自己的项目目录，**必须写完整路径**。
+
+Claude Code 运行一条命令：
+
+```bash
+claude mcp add invoice-audit -- /完整路径/invoice-audit-agent/.venv/bin/python /完整路径/invoice-audit-agent/app/mcp_server.py
+```
+
+Claude Desktop（`claude_desktop_config.json`）或 Cursor（`.cursor/mcp.json`）写配置：
+
+```json
+{
+  "mcpServers": {
+    "invoice-audit": {
+      "command": "/完整路径/invoice-audit-agent/.venv/bin/python",
+      "args": ["/完整路径/invoice-audit-agent/app/mcp_server.py"]
+    }
+  }
+}
+```
+
+| 工具 | 能查什么 |
+|---|---|
+| `get_report` | 某张单的结论、触发的规则、转人工原因和识别出的字段 |
+| `employee_history` | 某个员工报过的单和处理结果 |
+| `similar_reviews` | 同一条制度以前人工是怎么处理的（最近 5 张） |
+| `get_policy` | 制度条款原文 |
+
+- **只读由数据库保证**：连接打开后就禁止写入，不是只靠提示词约束。
+- **只在本机运行**：它由 AI 工具在你的电脑上启动，不开网络端口。系统还没有登录功能，所以没有做成公网服务。
+- **注意隐私**：查到的内容（员工姓名、金额、发票信息）会交给你接入的那个 AI 工具处理。
+
+### 部署到云平台
+
+Azure 有一个直接用现成镜像的部署脚本（还没有在真实账号上跑过），见 [开发者文档](docs/development.md#azure-container-apps)；Render、Hugging Face 的步骤也在 [那里](docs/development.md#部署细节)。
 
 ## 效果如何
 
@@ -224,7 +264,7 @@ LLM_MODEL=qwen-vl-plus                                          # 模型名
 - **编排**：LangGraph 状态图。转人工时流程在检查点暂停，存进 SQLite，复核员处理后从断点接着走，服务重启也不丢。
 - **读发票**：默认 Gemini（`gemini-3.5-flash-lite`），也可换成任何兼容 OpenAI 接口的视觉模型；输出用 Pydantic 校验，格式不对会让模型重试一次。同一张发票的识别结果会缓存，但规则检查每次都重新跑。
 - **后端**：FastAPI；**前端**：React + TypeScript + Tailwind，构建后由同一个服务提供，只占一个端口。
-- **测试**：后端 287 个、前端 23 个离线测试，不调用真实模型；每次推送由 GitHub Actions 自动运行并打包镜像。
+- **测试**：后端 293 个、前端 23 个离线测试，不调用真实模型；每次推送由 GitHub Actions 自动运行并打包镜像。
 
 各模块的细节见 [开发者文档](docs/development.md)。
 
@@ -269,13 +309,13 @@ LLM_MODEL=qwen-vl-plus                                          # 模型名
 ## 目录结构
 
 ```text
-app/           后端：字段抽取、14 条规则、LangGraph 流程、接口、复核助手
+app/           后端：字段抽取、14 条规则、LangGraph 流程、接口、复核助手、MCP 服务
 web/           React 前端：提交、我的报销、工作台、复核页
 config/        报销标准（限额、时限，按生效日期分版本）
 data/          报销制度原文、合成发票生成器
 eval/          评测脚本（合成发票、真实发票、交叉核对、复核助手）
 tests/         离线测试
-deploy/        免构建部署用的 docker-compose.yml
+deploy/        免构建部署用的 docker-compose.yml、Azure 部署脚本
 scripts/       容器启动脚本、P14 演示数据
 docs/          开发者文档、评测报告、截图
 ui/            旧版 Streamlit 页面（保留）
@@ -290,6 +330,7 @@ ui/            旧版 Streamlit 页面（保留）
 - [x] React 前端：先传发票、单据工作台、对照原件复核
 - [x] Docker 多架构镜像自动发布、免构建部署
 - [x] 支持通义千问、豆包、Ollama 等兼容 OpenAI 接口的视觉模型
+- [x] MCP 服务：在 Claude、Cursor 等工具里只读查询审核记录
 - [ ] 提示词 v4 完成全部回归后切为默认
 - [ ] 接入登录鉴权（SSO），按角色控制权限
 - [ ] 支持 OFD / XML 电子发票，收集更多版式的真实发票

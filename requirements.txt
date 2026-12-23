@@ -18,5 +18,8 @@ python-multipart>=0.0.34
 streamlit>=1.67
 langgraph-checkpoint-sqlite>=3.1
 
+# MCP 服务：给 Claude、Cursor 等工具提供只读查询（官方 SDK v2）
+mcp>=2.4,<3
+
 # 后续阶段再取消注释并安装
 # chromadb

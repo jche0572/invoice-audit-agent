@@ -158,6 +158,16 @@ streamlit run ui/app.py
 
 实测（gemini-3.5-flash-lite，5 个问题）：期望工具命中率 100%，平均 1 步查询、2 次模型调用，没有超出步数上限。结果文件：`eval/results/assistant_20261210_104323.json`。
 
+## MCP 服务
+
+`app/mcp_server.py` 用官方 Python SDK（v2）把上面四个工具通过 stdio 提供给 Claude Code、Claude Desktop、Cursor 等客户端，接入配置见 [README](../README.md#接入-claude--cursormcp)。网页助手和 MCP 共用 `app/assistant.py` 里的同一组查询函数，两边看到的文字一致。
+
+- **和网页助手的区别**：网页助手由本项目调用模型来选工具；MCP 只提供工具，选哪个由客户端自己的模型决定，所以这里不需要密钥，误调用模型会直接报错。
+- **只读**：打开数据库后执行 `PRAGMA query_only=ON`，这条连接上的任何写入都会被 SQLite 拒绝。启动时可能补建缺少的表，那一步在禁写之前。工具上的只读标注只是给客户端的提示，不作为安全边界。
+- **编号**：`get_report` 接受报销单编号或审核编号；同一报销单编号有多次审核时返回最近一次。
+- **数据库位置**：默认 `data/runtime/audit.db`，可用环境变量 `AUDIT_DB` 指定；文件不存在时提示后退出，不会新建空库。可以和网页服务同时运行。
+- **提示注入**：发票字段可能含第三方写入的文字，服务说明里要求客户端把结果当数据、不当指令。这只是提醒；即使客户端的模型被误导，这四个工具也改不了任何结论。
+
 `data/runtime/` 保存本地运行时数据库和上传 PDF，已加入忽略列表。
 
 服务将成功的发票字段抽取缓存在 `data/runtime/extraction_cache.db`。缓存键包含 PDF 内容的 SHA-256、模型名、提示词版本和抽取提示词的 SHA-256；同一 PDF 再次提交时复用字段与原文，但金额、查重、制度规则、P12–P14 等检查每次都会重新运行。评测默认关闭缓存，需要时可用 `eval.eval_audit --cache PATH` 启用。
@@ -197,6 +207,24 @@ docker run -p 8000:8000 --env-file .env invoice-audit-agent
 单容器模式通过 `PORT` 指定统一端口，接口与 React 页面由同一服务提供。
 
 **线上部署（Render）**：在 Render 新建 Docker Web Service，来源填公开仓库地址，选 `main` 分支和免费套餐，环境变量添加 `GEMINI_API_KEY`。镜像默认启动单容器模式，自动使用 Render 分配的端口。用公开仓库地址部署时不会随推送自动更新，需要在控制台点 Manual Deploy。免费实例闲置 15 分钟会休眠，也没有持久化存储。
+
+### Azure Container Apps
+
+> 这个脚本目前只检查过语法和命令参数，还没有在真实的 Azure 账号上完整跑过。
+
+`deploy/azure.sh` 直接拉取 GHCR 上的公开镜像，不需要在 Azure 上建镜像仓库。准备好 Azure 账号和 [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli) 后：
+
+```bash
+az login
+bash deploy/azure.sh
+```
+
+脚本会提示粘贴 `GEMINI_API_KEY`（不回显、不写文件，在 Azure 里存为 secret），创建资源组、运行环境和应用，等 `/health` 正常后打印网址。再次运行即升级到最新镜像。区域、名称、镜像标签可以用环境变量改，见脚本开头。
+
+- **费用**：最少实例数为 0，没人访问时缩到零，不收算力费。每个订阅每月有 18 万 vCPU 秒、36 万 GiB 秒和 200 万次请求的免费额度（[官方说明](https://learn.microsoft.com/azure/container-apps/billing)），按脚本的 0.5 核 / 1 GiB 折算约 100 小时运行时间，超出部分收费。
+- **数据不持久**：审核记录在容器内的 SQLite 里，缩到零或升级后会清空，适合演示。没有挂 Azure Files，是因为检查点使用 SQLite 的 WAL 模式，而 [WAL 不支持网络文件系统](https://www.sqlite.org/wal.html)。要长期保存，应换成 PostgreSQL 等数据库。
+- **只跑一个实例**：同样因为 SQLite 在容器内，多个实例会各存各的数据。
+- **删除全部资源**：`az group delete --name invoice-audit-rg`。
 
 **Hugging Face Spaces（备选）**：README 开头的配置和 `sync-hf.yml` 保留可用，但目前 Docker Space 需要付费 PRO。启用时在 Space Secrets 添加 `GEMINI_API_KEY`，在 GitHub 添加 Secret `HF_TOKEN` 和 Variable `HF_SPACE`（`<hf用户名>/invoice-audit-agent`）；未设置 `HF_SPACE` 时同步会自动跳过。密钥不要提交到仓库。
 
