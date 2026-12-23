@@ -23,7 +23,7 @@ short_description: LLM invoice extraction + rule checks + human review
 ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
 ![LangGraph](https://img.shields.io/badge/LangGraph-agent-1C3C3C)
 
-[Live demo](https://invoice-audit-agent-en.onrender.com) · [Features](#features) · [Deployment](#deployment) · [How well it works](#how-well-it-works) · [FAQ](#faq)
+[Live demo](https://invoice-audit-en.ashycoast-3a2331a8.australiaeast.azurecontainerapps.io) · [Features](#features) · [Deployment](#deployment) · [How well it works](#how-well-it-works) · [FAQ](#faq)
 
 </div>
 
@@ -32,7 +32,7 @@ short_description: LLM invoice extraction + rule checks + human review
   <br><sub>Review page: the invoice number was read two different ways, so the system explains why in plain English and sends it to Finance. Compare the readings on the left and adopt one with a click; check the original on the right.</sub>
 </p>
 
-> **Try the demo:** open the [live demo](https://invoice-audit-agent-en.onrender.com) (the free instance takes about a minute to wake up), click **Try a sample invoice**, then **Submit for audit**. Some samples contain deliberate mistakes, so you'll see approvals, rejections and human reviews. Switch to **Finance reviewer** in the bottom-left corner to work the review queue.
+> **Try the demo:** open the [live demo on Azure](https://invoice-audit-en.ashycoast-3a2331a8.australiaeast.azurecontainerapps.io) (it sleeps when idle, so the first load can take several seconds; if it's unavailable, use the [Render mirror](https://invoice-audit-agent-en.onrender.com), which takes about a minute to wake up), click **Try a sample invoice**, then **Submit for audit**. Some samples contain deliberate mistakes, so you'll see approvals, rejections and human reviews. Switch to **Finance reviewer** in the bottom-left corner to work the review queue.
 
 ## Why I built this
 
@@ -163,7 +163,7 @@ bash deploy/azure.sh   # asks for your Gemini key, waits for /health, then print
 - **Data is not persistent**: records live in SQLite inside the container and are cleared on scale-to-zero or upgrade. Azure Files isn't used because SQLite's WAL mode [doesn't work over a network filesystem](https://www.sqlite.org/wal.html). Permanent storage would need a database such as PostgreSQL.
 - **Region**: the default is Australia East. If your subscription restricts regions, set `LOCATION`.
 
-Tested on 24 December 2026 with the Chinese edition, using the same steps: two synthetic invoices got the expected decisions, the app scaled to zero after about 5 idle minutes, and a cold start took 6.5 seconds. The English image has not been deployed to Azure yet.
+Tested on 24 December 2026: the English edition is deployed with this script, and two synthetic invoices got the expected decisions (one approved, one sent to human review). Scale-to-zero was measured on the Chinese edition with the same settings: it stopped after about 5 idle minutes and a cold start took 6.5 seconds.
 
 ### Connect Claude or Cursor (MCP)
 
@@ -286,7 +286,7 @@ That's temporary congestion on Gemini's free tier, and the system has already re
 <details>
 <summary><b>Where is the data stored?</b></summary>
 
-Audit records, review comments, field corrections and uploaded invoices are all stored in the container's `/app/data/runtime` (a Docker volume). Invoice images are sent to the model provider you configured for reading; everything else stays on your own machine. Note that the free Render demo has no persistent storage, so records are cleared on restart.
+Audit records, review comments, field corrections and uploaded invoices are all stored in the container's `/app/data/runtime` (a Docker volume). Invoice images are sent to the model provider you configured for reading; everything else stays on your own machine. Note that the online demos have no persistent storage, so records are cleared on restart.
 </details>
 
 <details>
